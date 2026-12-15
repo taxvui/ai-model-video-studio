@@ -15,11 +15,16 @@ export async function POST(req: Request) {
     return apiError("Missing webhook verification token", 401);
   }
 
-  const verified = await verifyPayloadToken<{ jobId: string; exp: number }>(
-    token,
-    ctx.env.klingWebhookSecret || ctx.env.authSecret
-  );
-  if (!verified || !verified.jobId) {
+  const verified = await verifyPayloadToken<{
+    purpose?: string;
+    jobId: string;
+    exp: number;
+  }>(token, ctx.env.authSecret);
+  if (
+    !verified ||
+    !verified.jobId ||
+    (verified.purpose && verified.purpose !== "kling_webhook")
+  ) {
     return apiError("Invalid or expired webhook token", 403);
   }
 

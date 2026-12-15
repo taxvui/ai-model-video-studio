@@ -1,6 +1,32 @@
 import { z } from "zod";
 import { randomTokenHex } from "@/lib/security/crypto";
 
+export const DEFAULT_GEMINI_API_BASE_URL =
+  "https://generativelanguage.googleapis.com";
+export const DEFAULT_KLING_API_BASE_URL = "https://api-singapore.klingai.com";
+
+export function normalizeGeminiApiBaseUrl(raw?: string): string {
+  const candidate = raw?.trim();
+  if (!candidate) return DEFAULT_GEMINI_API_BASE_URL;
+  return (
+    candidate
+      .replace(/\/+$/g, "")
+      .replace(/\/(v1beta|v1)$/i, "")
+      .replace(/\/+$/g, "") || DEFAULT_GEMINI_API_BASE_URL
+  );
+}
+
+export function normalizeKlingApiBaseUrl(raw?: string): string {
+  const candidate = raw?.trim();
+  if (!candidate) return DEFAULT_KLING_API_BASE_URL;
+  return (
+    candidate
+      .replace(/\/+$/g, "")
+      .replace(/\/v1$/i, "")
+      .replace(/\/+$/g, "") || DEFAULT_KLING_API_BASE_URL
+  );
+}
+
 export interface CloudflareWorkerBindings {
   DB?: unknown;
   STORAGE_BUCKET?: unknown;
@@ -11,15 +37,12 @@ export interface StudioEnvConfig {
   geminiApiKey?: string;
   geminiImageModel: string;
   geminiTextModel: string;
-  geminiApiBaseUrl?: string;
+  geminiApiBaseUrl: string;
 
   klingApiKey?: string;
-  klingAccessKey?: string;
-  klingSecretKey?: string;
   klingApiBaseUrl: string;
   klingVideoModel: string;
   klingImageModel: string;
-  klingWebhookSecret?: string;
 
   appUrl: string;
   appEnv: "development" | "preview" | "production" | "test";
@@ -180,18 +203,17 @@ export async function getRuntimeContext(
       readVar(mergedBindings, "GEMINI_IMAGE_MODEL") ?? "gemini-3-pro-image",
     geminiTextModel:
       readVar(mergedBindings, "GEMINI_TEXT_MODEL") ?? "gemini-3.1-flash-lite",
-    geminiApiBaseUrl: readVar(mergedBindings, "GEMINI_API_BASE_URL"),
+    geminiApiBaseUrl: normalizeGeminiApiBaseUrl(
+      readVar(mergedBindings, "GEMINI_API_BASE_URL") ??
+        readVar(mergedBindings, "GOOGLE_GEMINI_BASE_URL")
+    ),
 
     klingApiKey: readVar(mergedBindings, "KLING_API_KEY"),
-    klingAccessKey: readVar(mergedBindings, "KLING_ACCESS_KEY"),
-    klingSecretKey: readVar(mergedBindings, "KLING_SECRET_KEY"),
-    klingApiBaseUrl: (
-      readVar(mergedBindings, "KLING_API_BASE_URL") ??
-      "https://api-singapore.klingai.com"
-    ).replace(/\/+$/g, ""),
+    klingApiBaseUrl: normalizeKlingApiBaseUrl(
+      readVar(mergedBindings, "KLING_API_BASE_URL")
+    ),
     klingVideoModel: readVar(mergedBindings, "KLING_VIDEO_MODEL") ?? "kling-4.0",
     klingImageModel: readVar(mergedBindings, "KLING_IMAGE_MODEL") ?? "kling-4.0",
-    klingWebhookSecret: readVar(mergedBindings, "KLING_WEBHOOK_SECRET"),
 
     appUrl: appUrl.replace(/\/+$/g, ""),
     appEnv,
@@ -257,17 +279,17 @@ export interface SafeDiagnosticStatus {
   appUrl: string;
   gemini: {
     configured: boolean;
+    baseUrl: string;
+    isCustomBaseUrl: boolean;
     imageModel: string;
     textModel: string;
-    customBaseUrlConfigured: boolean;
   };
   kling: {
     configured: boolean;
-    authMode: "bearer" | "jwt_ak_sk" | "unconfigured";
+    authMode: "bearer" | "jwt_pair" | "unconfigured";
     baseUrl: string;
     videoModel: string;
     imageModel: string;
-    webhookSecretConfigured: boolean;
   };
   database: {
     adapter: "d1" | "postgres" | "sqlite-local";
@@ -296,11 +318,9 @@ export interface SafeDiagnosticStatus {
 
 export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStatus {
   const { env, bindings, runtime } = ctx;
-  const hasKlingBearer = Boolean(env.klingApiKey && !env.klingApiKey.includes(":"));
-  const hasKlingPair = Boolean(
-    (env.klingAccessKey && env.klingSecretKey) ||
-      (env.klingApiKey && env.klingApiKey.includes(":"))
-  );
+  const cleanedKlingKey = env.klingApiKey?.replace(/^Bearer\s+/i, "").trim() ?? "";
+  const hasKlingPair = Boolean(cleanedKlingKey && cleanedKlingKey.includes(":"));
+  const hasKlingBearer = Boolean(cleanedKlingKey && !cleanedKlingKey.includes(":"));
 
   const dbAdapter: SafeDiagnosticStatus["database"]["adapter"] = bindings.DB
     ? "d1"
@@ -327,17 +347,17 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
     appUrl: env.appUrl,
     gemini: {
       configured: Boolean(env.geminiApiKey),
+      baseUrl: env.geminiApiBaseUrl,
+      isCustomBaseUrl: env.geminiApiBaseUrl !== DEFAULT_GEMINI_API_BASE_URL,
       imageModel: env.geminiImageModel,
       textModel: env.geminiTextModel,
-      customBaseUrlConfigured: Boolean(env.geminiApiBaseUrl),
     },
     kling: {
       configured: hasKlingBearer || hasKlingPair,
-      authMode: hasKlingPair ? "jwt_ak_sk" : hasKlingBearer ? "bearer" : "unconfigured",
+      authMode: hasKlingPair ? "jwt_pair" : hasKlingBearer ? "bearer" : "unconfigured",
       baseUrl: env.klingApiBaseUrl,
       videoModel: env.klingVideoModel,
       imageModel: env.klingImageModel,
-      webhookSecretConfigured: Boolean(env.klingWebhookSecret),
     },
     database: {
       adapter: dbAdapter,

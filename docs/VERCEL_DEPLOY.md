@@ -14,7 +14,9 @@
 ## 2. Cấu hình Environment Variables trên Vercel (Bước 4)
 Vào **Project Settings → Environment Variables** và thêm:
 - `GEMINI_API_KEY`
-- `KLING_API_KEY` (hoặc `KLING_ACCESS_KEY` + `KLING_SECRET_KEY`)
+- `GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com`
+- `KLING_API_KEY`
+- `KLING_API_BASE_URL=https://api-singapore.klingai.com`
 - `APP_URL=https://<your-domain>.vercel.app`
 - `APP_ENV=production`
 - `DATABASE_URL=<postgres-connection-string>`

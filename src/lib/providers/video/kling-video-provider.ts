@@ -1,4 +1,8 @@
 import { getVideoModelCapability } from "@/lib/capabilities/matrix";
+import {
+  DEFAULT_KLING_API_BASE_URL,
+  normalizeKlingApiBaseUrl,
+} from "@/lib/platform/env";
 import { signJwtHs256 } from "@/lib/security/crypto";
 import type { VideoMode } from "@/lib/capabilities/matrix";
 import type { ProviderHealthResult } from "@/lib/providers/image/types";
@@ -12,8 +16,19 @@ import type {
 
 export interface KlingAuthCredentials {
   apiKey?: string;
-  accessKey?: string;
-  secretKey?: string;
+}
+
+function normalizeUpstreamKlingModel(model: string): {
+  apiModelName: string;
+  impliedMode?: "std" | "pro";
+} {
+  if (model === "kling-v2.6-pro") {
+    return { apiModelName: "kling-v2-6", impliedMode: "pro" };
+  }
+  if (model === "kling-v2.6-std") {
+    return { apiModelName: "kling-v2-6", impliedMode: "std" };
+  }
+  return { apiModelName: model };
 }
 
 function mapKlingStatus(raw: string | undefined): NormalizedProviderVideoStatus {
@@ -26,36 +41,30 @@ function mapKlingStatus(raw: string | undefined): NormalizedProviderVideoStatus 
 
 export class KlingVideoProvider implements VideoProvider {
   readonly name = "kling";
+  private readonly baseUrl: string;
+  private readonly apiKey?: string;
 
   constructor(
-    private readonly baseUrl: string,
-    private readonly creds: KlingAuthCredentials,
+    baseUrl: string = DEFAULT_KLING_API_BASE_URL,
+    apiKeyOrCreds?: string | KlingAuthCredentials,
     private readonly fetchImpl: typeof fetch = fetch
-  ) {}
+  ) {
+    this.baseUrl = normalizeKlingApiBaseUrl(baseUrl);
+    const rawKey =
+      typeof apiKeyOrCreds === "string" ? apiKeyOrCreds : apiKeyOrCreds?.apiKey;
+    const cleaned = rawKey?.replace(/^Bearer\s+/i, "").trim();
+    this.apiKey = cleaned || undefined;
+  }
 
   private isConfigured(): boolean {
-    return Boolean(
-      this.creds.apiKey || (this.creds.accessKey && this.creds.secretKey)
-    );
+    return Boolean(this.apiKey);
   }
 
   async resolveAuthToken(): Promise<string> {
-    if (this.creds.accessKey && this.creds.secretKey) {
-      const now = Math.floor(Date.now() / 1000);
-      return signJwtHs256(
-        {
-          iss: this.creds.accessKey,
-          exp: now + 1800,
-          nbf: now - 5,
-        },
-        this.creds.secretKey
-      );
-    }
-
-    if (this.creds.apiKey) {
-      if (this.creds.apiKey.includes(":")) {
-        const [ak, sk] = this.creds.apiKey.split(":", 2);
-        if (ak && sk) {
+    if (this.apiKey) {
+      if (this.apiKey.includes(":")) {
+        const [ak, sk] = this.apiKey.split(":", 2);
+        if (ak?.trim() && sk?.trim()) {
           const now = Math.floor(Date.now() / 1000);
           return signJwtHs256(
             {
@@ -67,11 +76,11 @@ export class KlingVideoProvider implements VideoProvider {
           );
         }
       }
-      return this.creds.apiKey;
+      return this.apiKey;
     }
 
     throw new Error(
-      "Kling API credentials are not configured (set KLING_API_KEY or KLING_ACCESS_KEY + KLING_SECRET_KEY)."
+      "Kling API key is not configured (set KLING_API_KEY in server environment)."
     );
   }
 
@@ -86,13 +95,20 @@ export class KlingVideoProvider implements VideoProvider {
       }
     };
 
-    put("model_name", req.model);
+    const { apiModelName, impliedMode } = normalizeUpstreamKlingModel(req.model);
+
+    put("model_name", apiModelName);
     put("prompt", req.prompt);
     put("negative_prompt", req.negativePrompt);
     put("duration", String(req.durationSeconds));
-    put("mode", req.qualityMode ?? (req.resolution === "720p" ? "std" : "pro"));
+    put(
+      "mode",
+      req.qualityMode ?? impliedMode ?? (req.resolution === "720p" ? "std" : "pro")
+    );
     put("resolution", req.resolution);
-    put("cfg_scale", req.cfgScale ?? 0.5);
+    if (req.cfgScale !== undefined) {
+      put("cfg_scale", req.cfgScale);
+    }
 
     if (req.mode === "image2video") {
       if (!req.firstFrameUrl) {
@@ -189,9 +205,11 @@ export class KlingVideoProvider implements VideoProvider {
     });
 
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
+    if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
       throw new Error(
-        `Kling status query failed (${res.status}): ${String(json.message ?? "Unknown error")}`
+        `Kling status query failed (${res.status}, code=${String(json.code ?? "n/a")}): ${String(
+          json.message ?? "Unknown error"
+        )}`
       );
     }
 
@@ -244,7 +262,7 @@ export class KlingVideoProvider implements VideoProvider {
         configured: false,
         ok: false,
         latencyMs: 0,
-        message: "KLING_API_KEY / KLING_ACCESS_KEY is not configured in server environment.",
+        message: "KLING_API_KEY is not configured in server environment.",
       };
     }
 
@@ -262,22 +280,34 @@ export class KlingVideoProvider implements VideoProvider {
         }
       );
 
-      if (res.status === 401 || res.status === 403) {
+      const json = (await res.json().catch(() => ({}))) as {
+        code?: number;
+        message?: string;
+      };
+
+      if (
+        res.status === 401 ||
+        res.status === 403 ||
+        (typeof json.code === "number" && json.code >= 1000 && json.code <= 1004)
+      ) {
         return {
           configured: true,
           ok: false,
           latencyMs: Date.now() - start,
-          message: `Kling API rejected credentials (HTTP ${res.status}).`,
+          message: `Kling API rejected KLING_API_KEY (HTTP ${res.status}${
+            json.code !== undefined ? `, code=${json.code}` : ""
+          }): ${json.message || "Unauthorized"}`,
         };
       }
 
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
+      if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
         return {
           configured: true,
           ok: false,
           latencyMs: Date.now() - start,
-          message: `Kling API returned HTTP ${res.status}: ${text.slice(0, 180)}`,
+          message: `Kling API error (HTTP ${res.status}${
+            json.code !== undefined ? `, code=${json.code}` : ""
+          }): ${(json.message || "Unexpected response").slice(0, 180)}`,
         };
       }
 
@@ -285,7 +315,7 @@ export class KlingVideoProvider implements VideoProvider {
         configured: true,
         ok: true,
         latencyMs: Date.now() - start,
-        message: `Connected to Kling API (${this.baseUrl}) successfully.`,
+        message: `Connected to Kling Singapore API (${this.baseUrl}) successfully.`,
       };
     } catch (err) {
       return {

@@ -15,7 +15,7 @@ cp .env.example .env.local
 ```
 Điền ít nhất:
 - `GEMINI_API_KEY=<your-gemini-api-key>` (xem [GEMINI_SETUP.md](./GEMINI_SETUP.md))
-- `KLING_API_KEY=<your-kling-api-key>` hoặc `KLING_ACCESS_KEY` + `KLING_SECRET_KEY` (xem [KLING_SETUP.md](./KLING_SETUP.md))
+- `KLING_API_KEY=<your-kling-api-key>` (xem [KLING_SETUP.md](./KLING_SETUP.md))
 - `AUTH_SECRET=<chuỗi-ngẫu-nhiên-64-ký-tự>`
 - `ADMIN_EMAIL=admin@studio.local`
 - `ADMIN_INITIAL_PASSWORD=<mật-khẩu-ít-nhất-8-ký-tự>`

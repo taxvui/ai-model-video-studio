@@ -43,7 +43,7 @@ flowchart LR
 
 ## 2. Checklist Chuẩn bị Trước khi Deploy (Pre-flight Checklist)
 
-### 2.1. Sinh các khóa bảo mật ngẫu nhiên (`AUTH_SECRET`, `CRON_SECRET`, `KLING_WEBHOOK_SECRET`)
+### 2.1. Sinh các khóa bảo mật ngẫu nhiên (`AUTH_SECRET`, `CRON_SECRET`)
 Tuyệt đối không dùng chuỗi ngắn hoặc dễ đoán trên Production.
 
 - **Trên macOS / Linux / Git Bash**:
@@ -54,22 +54,20 @@ Tuyệt đối không dùng chuỗi ngắn hoặc dễ đoán trên Production.
   ```powershell
   -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
   ```
-Hãy chạy 3 lần để tạo 3 chuỗi độc lập cho:
-- `AUTH_SECRET`: ký cookie đăng nhập `HttpOnly` và Signed URL truy cập media.
+Hãy chạy 2 lần để tạo 2 chuỗi độc lập cho:
+- `AUTH_SECRET`: ký cookie đăng nhập `HttpOnly`, Signed URL truy cập media và token xác thực callback `/api/webhooks/kling`.
 - `CRON_SECRET`: bảo vệ endpoint `/api/jobs/tick` khi Cron gọi định kỳ.
-- `KLING_WEBHOOK_SECRET`: ký và xác thực token callback từ Kling AI về `/api/webhooks/kling`.
 
 ### 2.2. Chuẩn bị API Keys của Google Gemini & Kling AI
 1. **Google Gemini API Key (`GEMINI_API_KEY`)**:
    - Tạo tại: `https://aistudio.google.com/apikey`
+   - Endpoint chuẩn `GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com` đã được hệ thống tự động nhận diện và chuẩn hóa.
    - Nếu chỉ tạo ảnh đến `4K` bằng `gemini-3-pro-image` hoặc `gemini-nano-banana-2.1`, gói tiêu chuẩn hoạt động ngay.
    - Nếu cần tạo ảnh **`8K` gốc** hoặc xuất PNG lossless bằng `gemini-nano-banana-3`, tài khoản Google AI Studio cần bật **Paid Billing Tier**.
-2. **Kling AI Credentials (`KLING_API_KEY` hoặc `KLING_ACCESS_KEY` + `KLING_SECRET_KEY`)**:
+2. **Kling AI API Key (`KLING_API_KEY`)**:
    - Đăng ký tại cổng nhà phát triển quốc tế Kling Open Platform (sử dụng endpoint `https://api-singapore.klingai.com`).
    - **Lưu ý quan trọng**: Credit của **Kling API Open Platform** tách biệt hoàn toàn với gói thành viên trên giao diện web `klingai.com`. Hãy kiểm tra số dư gói API trước khi chạy.
-   - Hệ thống hỗ trợ **cả 2 chuẩn xác thực**:
-     - Điền `KLING_API_KEY=<bearer-key>` (hoặc ghép `accessKey:secretKey`).
-     - Hoặc điền tách riêng `KLING_ACCESS_KEY=<ak>` và `KLING_SECRET_KEY=<sk>` (server sẽ tự động ký JWT `HS256` chuẩn RFC 7519 bằng Web Crypto).
+   - Chỉ cần khai báo `KLING_API_KEY=<khóa-API-Kling>` và `KLING_API_BASE_URL=https://api-singapore.klingai.com`.
 
 ### 2.3. Cấu hình CORS cho Bucket S3 / Cloudflare R2 (Khi dùng `STORAGE_PROVIDER=s3`)
 Khi triển khai trên Vercel hoặc Netlify với `STORAGE_PROVIDER=s3`, ứng dụng hỗ trợ **Presigned `PUT` URL** giúp trình duyệt upload file ảnh lớn thẳng lên R2/S3 mà không bị chặn bởi giới hạn body 4.5MB–6MB của Serverless Function.
@@ -140,14 +138,9 @@ Chạy lần lượt các lệnh sau và dán giá trị bí mật khi được 
 ```bash
 npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put KLING_API_KEY
-# Hoặc nếu dùng cặp AccessKey / SecretKey của Kling:
-# npx wrangler secret put KLING_ACCESS_KEY
-# npx wrangler secret put KLING_SECRET_KEY
-
 npx wrangler secret put AUTH_SECRET
 npx wrangler secret put ADMIN_INITIAL_PASSWORD
 npx wrangler secret put CRON_SECRET
-npx wrangler secret put KLING_WEBHOOK_SECRET
 ```
 
 Thiết lập các biến cấu hình không nhạy cảm trong Cloudflare Dashboard (**Workers & Pages → ai-model-video-studio → Settings → Variables and Secrets**) hoặc mục `vars`:
@@ -155,6 +148,7 @@ Thiết lập các biến cấu hình không nhạy cảm trong Cloudflare Dashb
 APP_ENV=production
 APP_URL=https://ai-model-video-studio.<your-subdomain>.workers.dev
 ADMIN_EMAIL=admin@your-domain.com
+GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com
 GEMINI_IMAGE_MODEL=gemini-3-pro-image
 GEMINI_TEXT_MODEL=gemini-3.1-flash-lite
 KLING_API_BASE_URL=https://api-singapore.klingai.com
@@ -208,9 +202,10 @@ Bạn có 2 lựa chọn:
 | `APP_ENV` | `production` |
 | `APP_URL` | `https://your-project.vercel.app` (không có dấu `/` ở cuối) |
 | `GEMINI_API_KEY` | `<khóa Gemini thật>` |
+| `GEMINI_API_BASE_URL` | `https://generativelanguage.googleapis.com` |
 | `GEMINI_IMAGE_MODEL` | `gemini-3-pro-image` |
 | `GEMINI_TEXT_MODEL` | `gemini-3.1-flash-lite` |
-| `KLING_API_KEY` | `<khóa Kling thật>` (hoặc khai báo `KLING_ACCESS_KEY` + `KLING_SECRET_KEY`) |
+| `KLING_API_KEY` | `<khóa Kling thật>` |
 | `KLING_API_BASE_URL` | `https://api-singapore.klingai.com` |
 | `KLING_VIDEO_MODEL` | `kling-4.0` |
 | `DATABASE_URL` | `postgresql://...` |
@@ -219,7 +214,6 @@ Bạn có 2 lựa chọn:
 | `ADMIN_EMAIL` | `admin@your-company.com` |
 | `ADMIN_INITIAL_PASSWORD` | `<mật khẩu admin mạnh >= 8 ký tự>` |
 | `CRON_SECRET` | `<chuỗi hex 64 ký tự>` |
-| `KLING_WEBHOOK_SECRET` | `<chuỗi hex 64 ký tự>` |
 
 4. Nhấn **Deploy**.
 

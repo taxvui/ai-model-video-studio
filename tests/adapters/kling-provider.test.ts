@@ -1,21 +1,52 @@
 import { describe, expect, it, vi } from "vitest";
+import { normalizeKlingApiBaseUrl } from "@/lib/platform/env";
 import { KlingVideoProvider } from "@/lib/providers/video/kling-video-provider";
 
 describe("KlingVideoProvider", () => {
-  it("reports unconfigured when credentials are absent", async () => {
+  it("reports unconfigured when KLING_API_KEY is absent", async () => {
     const provider = new KlingVideoProvider("https://api-singapore.klingai.com", {});
     const health = await provider.testConnection();
     expect(health.configured).toBe(false);
     expect(health.ok).toBe(false);
+    expect(health.message).toContain("KLING_API_KEY");
   });
 
-  it("signs HS256 JWT when accessKey + secretKey are supplied", async () => {
-    const provider = new KlingVideoProvider("https://api-singapore.klingai.com", {
-      accessKey: "ak-test",
-      secretKey: "sk-test-secret",
+  it("normalizes Singapore baseUrl and resolves Bearer token or compact ak:sk from KLING_API_KEY", async () => {
+    expect(normalizeKlingApiBaseUrl(undefined)).toBe("https://api-singapore.klingai.com");
+    expect(normalizeKlingApiBaseUrl("https://api-singapore.klingai.com/v1/")).toBe(
+      "https://api-singapore.klingai.com"
+    );
+
+    const bearerProvider = new KlingVideoProvider(
+      "https://api-singapore.klingai.com/v1/",
+      { apiKey: "Bearer kling-live-token-xyz" }
+    );
+    expect(await bearerProvider.resolveAuthToken()).toBe("kling-live-token-xyz");
+
+    const pairProvider = new KlingVideoProvider("https://api-singapore.klingai.com", {
+      apiKey: "ak-test:sk-test-secret",
     });
-    const jwt = await provider.resolveAuthToken();
+    const jwt = await pairProvider.resolveAuthToken();
     expect(jwt.split(".")).toHaveLength(3);
+  });
+
+  it("detects Kling business error codes on HTTP 200 during testConnection", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ code: 1002, message: "Authentication token invalid" }),
+          { status: 200 }
+        )
+    );
+    const provider = new KlingVideoProvider(
+      "https://api-singapore.klingai.com",
+      { apiKey: "bad-key" },
+      fetchMock as unknown as typeof fetch
+    );
+    const health = await provider.testConnection();
+    expect(health.configured).toBe(true);
+    expect(health.ok).toBe(false);
+    expect(health.message).toContain("code=1002");
   });
 
   it("filters unsupported fields on kling-v2.6-pro and handles submit + poll + webhook", async () => {
@@ -23,7 +54,10 @@ describe("KlingVideoProvider", () => {
       const target = String(url);
       if (target.endsWith("/v1/videos/image2video") && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
-        // kling-v2.6-pro locks aspect ratio to first frame and doesn't support sound/multi_shot
+        // kling-v2.6-pro maps to upstream model_name kling-v2-6 + mode pro, locks aspect ratio to first frame, and omits sound/multi_shot/cfg_scale
+        expect(body.model_name).toBe("kling-v2-6");
+        expect(body.mode).toBe("pro");
+        expect(body.cfg_scale).toBeUndefined();
         expect(body.aspect_ratio).toBeUndefined();
         expect(body.sound).toBeUndefined();
         expect(body.multi_shot).toBeUndefined();

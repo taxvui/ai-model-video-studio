@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateVideoIdeas } from "@/lib/ideas/generator";
+import {
+  DEFAULT_GEMINI_API_BASE_URL,
+  normalizeGeminiApiBaseUrl,
+} from "@/lib/platform/env";
 import { GeminiImageProvider } from "@/lib/providers/image/gemini-image-provider";
 import { GeminiTextProvider } from "@/lib/providers/text/gemini-text-provider";
 import { bytesToBase64 } from "@/lib/security/crypto";
@@ -16,6 +20,19 @@ function createMockPngBytes(width = 1024, height = 1024): Uint8Array {
 }
 
 describe("GeminiImageProvider & GeminiTextProvider", () => {
+  it("automatically resolves and normalizes GEMINI_API_BASE_URL", () => {
+    expect(DEFAULT_GEMINI_API_BASE_URL).toBe("https://generativelanguage.googleapis.com");
+    expect(normalizeGeminiApiBaseUrl(undefined)).toBe(
+      "https://generativelanguage.googleapis.com"
+    );
+    expect(normalizeGeminiApiBaseUrl("")).toBe(
+      "https://generativelanguage.googleapis.com"
+    );
+    expect(
+      normalizeGeminiApiBaseUrl("https://generativelanguage.googleapis.com/v1beta/")
+    ).toBe("https://generativelanguage.googleapis.com");
+  });
+
   it("reports unconfigured honestly when GEMINI_API_KEY is missing", async () => {
     const provider = new GeminiImageProvider(undefined);
     const health = await provider.testConnection();

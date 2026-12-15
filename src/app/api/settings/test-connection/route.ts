@@ -50,8 +50,6 @@ export async function POST(req: Request) {
   if (target === "all" || target === "kling") {
     const kling = new KlingVideoProvider(ctx.env.klingApiBaseUrl, {
       apiKey: ctx.env.klingApiKey,
-      accessKey: ctx.env.klingAccessKey,
-      secretKey: ctx.env.klingSecretKey,
     });
     results.kling = await kling.testConnection();
   }

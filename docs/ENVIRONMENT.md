@@ -7,14 +7,11 @@ Tất cả các biến bí mật chỉ được đọc ở server runtime thông
 | `GEMINI_API_KEY` | Có (để tạo ảnh/ý tưởng) | — | Khóa Google AI Studio / Gemini API (server-only). |
 | `GEMINI_IMAGE_MODEL` | Không | `gemini-3-pro-image` | Model tạo ảnh mặc định (`gemini-3-pro-image`, `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3.1-flash-lite-image`). |
 | `GEMINI_TEXT_MODEL` | Không | `gemini-3.1-flash-lite` | Model sinh JSON ý tưởng video & storyboard. |
-| `GEMINI_API_BASE_URL` | Không | `https://generativelanguage.googleapis.com` | Base URL tùy chỉnh nếu qua gateway. |
-| `KLING_API_KEY` | Có (hoặc AK/SK) | — | Kling Bearer key hoặc chuỗi `accessKey:secretKey`. |
-| `KLING_ACCESS_KEY` | Tùy chọn | — | Kling Access Key để ký JWT HS256. |
-| `KLING_SECRET_KEY` | Tùy chọn | — | Kling Secret Key để ký JWT HS256. |
-| `KLING_API_BASE_URL` | Không | `https://api-singapore.klingai.com` | Endpoint khu vực của Kling API. |
+| `GEMINI_API_BASE_URL` | Không | `https://generativelanguage.googleapis.com` | Tự động dùng endpoint chính thức của Google Gemini API và tự chuẩn hóa nếu có hậu tố `/v1` hoặc `/v1beta`. |
+| `KLING_API_KEY` | Có (để tạo video) | — | Khóa API Kling Open Platform cho `https://api-singapore.klingai.com` (server-only). |
+| `KLING_API_BASE_URL` | Không | `https://api-singapore.klingai.com` | Endpoint quốc tế khu vực Singapore của Kling API. |
 | `KLING_VIDEO_MODEL` | Không | `kling-4.0` | Model video mặc định (`kling-4.0`, `kling-v3`, `kling-v2.6-pro`, `kling-v2.6-std`). |
 | `KLING_IMAGE_MODEL` | Không | `kling-4.0` | Tham chiếu cấu hình ảnh Kling. |
-| `KLING_WEBHOOK_SECRET` | Khuyến nghị | fallback `AUTH_SECRET` | Secret ký token xác thực callback webhook `/api/webhooks/kling`. |
 | `APP_URL` | Có ở Prod | `http://localhost:3000` | URL công khai của ứng dụng (dùng cho webhook & signed media URL cho Kling). |
 | `APP_ENV` | Không | `development` | `development` \| `preview` \| `production` \| `test`. |
 | `DATABASE_URL` | Tùy adapter | — | Chuỗi kết nối PostgreSQL; để trống nếu dùng Cloudflare D1 binding (`DB`) hoặc Local SQLite. |

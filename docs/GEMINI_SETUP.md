@@ -6,11 +6,12 @@
 3. Nhấn **Create API key** và sao chép khóa (không lưu vào mã nguồn hoặc Git).
 
 ## 2. Cấu hình vào Server ENV
-Đặt biến trong `.env.local` (hoặc Secrets của nền tảng deploy):
+Đặt biến trong `.env.local` (hoặc Secrets của nền tảng deploy). Hệ thống tự động sử dụng và chuẩn hóa endpoint chính thức của Google Gemini API (`https://generativelanguage.googleapis.com`), kể cả khi bạn để trống hoặc lỡ gắn đuôi `/v1beta`:
 ```env
 GEMINI_API_KEY=<YOUR_GEMINI_API_KEY>
 GEMINI_IMAGE_MODEL=gemini-3-pro-image
 GEMINI_TEXT_MODEL=gemini-3.1-flash-lite
+GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com
 ```
 
 ## 3. Lưu ý về Model & Độ phân giải (Capability Matrix)

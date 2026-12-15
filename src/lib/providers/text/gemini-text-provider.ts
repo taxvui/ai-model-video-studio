@@ -1,15 +1,19 @@
 import { GoogleGenAI } from "@google/genai";
+import { normalizeGeminiApiBaseUrl } from "@/lib/platform/env";
 import type { GeminiInteractionsTransport } from "@/lib/providers/image/gemini-image-provider";
 import type { GenerateStructuredJsonRequest, TextProvider } from "./types";
 
 export class GeminiTextProvider implements TextProvider {
   readonly name = "gemini-text";
+  private readonly resolvedBaseUrl: string;
 
   constructor(
     private readonly apiKey: string | undefined,
-    private readonly baseUrl?: string,
+    baseUrl?: string,
     private readonly customTransport?: GeminiInteractionsTransport
-  ) {}
+  ) {
+    this.resolvedBaseUrl = normalizeGeminiApiBaseUrl(baseUrl);
+  }
 
   async generateStructuredJson<T>(
     req: GenerateStructuredJsonRequest,
@@ -53,7 +57,7 @@ export class GeminiTextProvider implements TextProvider {
         httpOptions: {
           apiVersion: "v1",
           timeout: 60_000,
-          ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
+          baseUrl: this.resolvedBaseUrl,
         },
       });
       response = (await client.interactions.create(

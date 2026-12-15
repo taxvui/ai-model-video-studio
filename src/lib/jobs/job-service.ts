@@ -90,8 +90,6 @@ export class JobService {
       deps?.videoProvider ??
       new KlingVideoProvider(ctx.env.klingApiBaseUrl, {
         apiKey: ctx.env.klingApiKey,
-        accessKey: ctx.env.klingAccessKey,
-        secretKey: ctx.env.klingSecretKey,
       });
   }
 
@@ -647,8 +645,12 @@ export class JobService {
         !this.ctx.env.appUrl.includes("localhost")
       ) {
         const hookToken = await signPayloadToken(
-          { jobId, exp: Math.floor(Date.now() / 1000) + 86400 },
-          this.ctx.env.klingWebhookSecret || this.ctx.env.authSecret
+          {
+            purpose: "kling_webhook",
+            jobId,
+            exp: Math.floor(Date.now() / 1000) + 86400,
+          },
+          this.ctx.env.authSecret
         );
         callbackUrl = `${this.ctx.env.appUrl}/api/webhooks/kling?token=${encodeURIComponent(hookToken)}`;
       }

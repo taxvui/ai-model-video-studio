@@ -14,8 +14,8 @@ Hệ thống tích hợp sẵn danh mục **RuiC-PoseAtlas** (**3.194 mẫu**: `
 | **[🚀 Hướng dẫn Deploy Toàn diện (`docs/DEPLOYMENT_GUIDE.md`)](./docs/DEPLOYMENT_GUIDE.md)** | Hướng dẫn triển khai Production cầm tay chỉ việc cho **Cloudflare Workers + D1 + R2**, **Vercel**, **Netlify**, **VPS Ubuntu/PM2/Nginx**, cấu hình CORS S3/R2 và checklist nghiệm thu 10 bước. |
 | [⚙️ Cài đặt Local (`docs/INSTALL.md`)](./docs/INSTALL.md) | Cài đặt môi trường phát triển trên máy cá nhân trong 5 phút. |
 | [🔐 Biến môi trường (`docs/ENVIRONMENT.md`)](./docs/ENVIRONMENT.md) | Danh mục đầy đủ các biến ENV, giá trị mặc định và quy tắc bảo mật. |
-| [✨ Thiết lập Gemini API (`docs/GEMINI_SETUP.md`)](./docs/GEMINI_SETUP.md) | Lấy `GEMINI_API_KEY` và phân biệt năng lực `gemini-3-pro-image` (4K) vs `gemini-nano-banana-3` (8K). |
-| [🎬 Thiết lập Kling API (`docs/KLING_SETUP.md`)](./docs/KLING_SETUP.md) | Cấu hình `KLING_API_KEY` hoặc cặp `KLING_ACCESS_KEY` + `KLING_SECRET_KEY` (HS256 JWT) và Webhook. |
+| [✨ Thiết lập Gemini API (`docs/GEMINI_SETUP.md`)](./docs/GEMINI_SETUP.md) | Lấy `GEMINI_API_KEY`, cấu hình `GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com` và phân biệt model 4K vs 8K. |
+| [🎬 Thiết lập Kling API (`docs/KLING_SETUP.md`)](./docs/KLING_SETUP.md) | Cấu hình `KLING_API_KEY` cho endpoint Singapore `https://api-singapore.klingai.com` và Webhook tự động. |
 | [☁️ Cloudflare Deploy (`docs/CLOUDFLARE_DEPLOY.md`)](./docs/CLOUDFLARE_DEPLOY.md) | Tóm tắt nhanh lệnh D1, R2, `cloudflare.config.ts` và `vinext`. |
 | [▲ Vercel Deploy (`docs/VERCEL_DEPLOY.md`)](./docs/VERCEL_DEPLOY.md) | Tóm tắt cấu hình Vercel + PostgreSQL + Vercel Blob / S3. |
 | [🌐 Netlify Deploy (`docs/NETLIFY_DEPLOY.md`)](./docs/NETLIFY_DEPLOY.md) | Tóm tắt cấu hình Netlify Next.js SSR + Presigned S3/R2. |

@@ -40,10 +40,7 @@ export async function POST(
     return NextResponse.json({ job: created.job, items: created.items }, { status: 202 });
   }
 
-  const hasKling = Boolean(
-    ctx.env.klingApiKey || (ctx.env.klingAccessKey && ctx.env.klingSecretKey)
-  );
-  if (!hasKling) {
+  if (!ctx.env.klingApiKey) {
     return apiError("KLING_API_KEY is not configured on the server.", 503);
   }
 

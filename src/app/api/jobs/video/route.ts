@@ -50,14 +50,8 @@ export async function POST(req: Request) {
     return apiError("Video generation rate limit exceeded. Please wait a minute.", 429);
   }
 
-  const hasKling = Boolean(
-    ctx.env.klingApiKey || (ctx.env.klingAccessKey && ctx.env.klingSecretKey)
-  );
-  if (!hasKling) {
-    return apiError(
-      "KLING_API_KEY (or KLING_ACCESS_KEY + KLING_SECRET_KEY) is not configured in server ENV.",
-      503
-    );
+  if (!ctx.env.klingApiKey) {
+    return apiError("KLING_API_KEY is not configured in server ENV.", 503);
   }
 
   const parsed = await parseJsonBody(req, CreateVideoJobSchema);

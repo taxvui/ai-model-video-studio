@@ -17,8 +17,20 @@ export default function ApiSettingsPage() {
   const [statusData, setStatusData] = useState<{
     diagnostics: {
       runtime: string;
-      gemini: { configured: boolean; imageModel: string; textModel: string; customBaseUrlConfigured: boolean };
-      kling: { configured: boolean; authMode: string; baseUrl: string; videoModel: string; imageModel: string; webhookSecretConfigured: boolean };
+      gemini: {
+        configured: boolean;
+        baseUrl: string;
+        isCustomBaseUrl: boolean;
+        imageModel: string;
+        textModel: string;
+      };
+      kling: {
+        configured: boolean;
+        authMode: string;
+        baseUrl: string;
+        videoModel: string;
+        imageModel: string;
+      };
       database: { adapter: string; configured: boolean };
       storage: { adapter: string; configured: boolean; publicBaseUrlConfigured: boolean };
     };
@@ -67,7 +79,7 @@ export default function ApiSettingsPage() {
           key: "gemini" as const,
           title: "Google Gemini API",
           configured: d.gemini.configured,
-          meta: `Image: ${d.gemini.imageModel} · Text: ${d.gemini.textModel}`,
+          meta: `${d.gemini.baseUrl} · Image: ${d.gemini.imageModel} · Text: ${d.gemini.textModel}`,
         },
         {
           key: "kling" as const,

@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { getImageModelCapability } from "@/lib/capabilities/matrix";
 import { parseImageMetadata } from "@/lib/media/image-metadata";
+import { normalizeGeminiApiBaseUrl } from "@/lib/platform/env";
 import { base64ToBytes } from "@/lib/security/crypto";
 import type {
   GeneratedImageResult,
@@ -36,12 +37,15 @@ export interface GeminiInteractionsTransport {
 
 export class GeminiImageProvider implements ImageProvider {
   readonly name = "gemini";
+  private readonly resolvedBaseUrl: string;
 
   constructor(
     private readonly apiKey: string | undefined,
-    private readonly baseUrl?: string,
+    baseUrl?: string,
     private readonly customTransport?: GeminiInteractionsTransport
-  ) {}
+  ) {
+    this.resolvedBaseUrl = normalizeGeminiApiBaseUrl(baseUrl);
+  }
 
   private getTransport(apiVersion: "v1" | "v1beta", timeoutMs: number): GeminiInteractionsTransport {
     if (this.customTransport) return this.customTransport;
@@ -53,7 +57,7 @@ export class GeminiImageProvider implements ImageProvider {
       httpOptions: {
         apiVersion,
         timeout: timeoutMs,
-        ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
+        baseUrl: this.resolvedBaseUrl,
       },
     });
     return {
@@ -178,10 +182,7 @@ export class GeminiImageProvider implements ImageProvider {
       };
     }
 
-    const base = (this.baseUrl ?? "https://generativelanguage.googleapis.com").replace(
-      /\/+$/g,
-      ""
-    );
+    const base = this.resolvedBaseUrl;
     try {
       const res = await fetch(`${base}/v1beta/models?pageSize=1`, {
         method: "GET",
@@ -196,14 +197,14 @@ export class GeminiImageProvider implements ImageProvider {
           configured: true,
           ok: false,
           latencyMs: Date.now() - start,
-          message: `Gemini API returned HTTP ${res.status}: ${body.slice(0, 180)}`,
+          message: `Gemini API (${base}) returned HTTP ${res.status}: ${body.slice(0, 180)}`,
         };
       }
       return {
         configured: true,
         ok: true,
         latencyMs: Date.now() - start,
-        message: "Connected to Gemini API successfully.",
+        message: `Connected to Gemini API (${base}) successfully.`,
       };
     } catch (err) {
       return {
