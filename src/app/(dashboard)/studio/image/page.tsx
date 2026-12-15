@@ -232,14 +232,37 @@ export default function ImageStudioPage() {
     return data.job?.status as string | undefined;
   }, []);
 
+  const activeJobId = activeJob?.job.id;
+  const activeJobStatus = activeJob?.job.status;
+
   useEffect(() => {
-    if (!activeJob) return;
-    if (["completed", "failed", "cancelled"].includes(activeJob.job.status)) return;
-    const timer = setInterval(() => {
-      void pollJob(activeJob.job.id);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [activeJob, pollJob]);
+    if (!activeJobId || !activeJobStatus) return;
+    if (["completed", "failed", "cancelled"].includes(activeJobStatus)) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const loop = async () => {
+      if (disposed) return;
+      const nextStatus = await pollJob(activeJobId);
+      if (
+        !disposed &&
+        (!nextStatus || !["completed", "failed", "cancelled"].includes(nextStatus))
+      ) {
+        timer = setTimeout(() => {
+          void loop();
+        }, 2500);
+      }
+    };
+
+    timer = setTimeout(() => {
+      void loop();
+    }, 2500);
+
+    return () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeJobId, activeJobStatus, pollJob]);
 
   async function handleQuickUpload(
     kind: "face" | "outfit" | "pose" | "product",

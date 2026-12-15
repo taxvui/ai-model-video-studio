@@ -7,6 +7,8 @@ import { authenticateRequest } from "@/lib/security/auth";
 import { timingSafeEqualStrings } from "@/lib/security/crypto";
 import { getStorageProvider } from "@/lib/storage";
 
+export const maxDuration = 60;
+
 async function runTick(req: Request) {
   const ctx = await getRuntimeContext();
   const db = await getDatabaseProvider(ctx);

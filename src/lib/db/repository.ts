@@ -1213,7 +1213,7 @@ export class SqlDatabaseRepository implements DatabaseProvider {
   async listDuePollingJobs(nowIso: string, limit = 10): Promise<GenerationJobRecord[]> {
     const rows = await this.sql.queryAll(
       `SELECT * FROM generation_jobs
-       WHERE status IN ('queued', 'processing', 'downloading')
+       WHERE status IN ('queued', 'validating', 'submitting', 'processing', 'downloading')
          AND (next_poll_at IS NULL OR next_poll_at <= ?)
        ORDER BY updated_at ASC LIMIT ?`,
       [nowIso, limit]
@@ -1224,12 +1224,14 @@ export class SqlDatabaseRepository implements DatabaseProvider {
   async countActiveJobs(userId: string, types: JobType[]): Promise<number> {
     if (types.length === 0) return 0;
     const placeholders = types.map(() => "?").join(",");
+    const staleCutoff = new Date(Date.now() - 10 * 60 * 1000).toISOString();
     const row = await this.sql.queryOne<{ cnt: number | string }>(
       `SELECT COUNT(*) AS cnt FROM generation_jobs
        WHERE user_id = ?
          AND job_type IN (${placeholders})
-         AND status IN ('queued', 'validating', 'submitting', 'processing', 'downloading')`,
-      [userId, ...types]
+         AND status IN ('queued', 'validating', 'submitting', 'processing', 'downloading')
+         AND updated_at >= ?`,
+      [userId, ...types, staleCutoff]
     );
     return Number(row?.cnt ?? 0);
   }
@@ -1256,6 +1258,10 @@ export class SqlDatabaseRepository implements DatabaseProvider {
     if (patch.providerTaskIds !== undefined) {
       sets.push("provider_task_ids_json = ?");
       params.push(JSON.stringify(patch.providerTaskIds));
+    }
+    if (patch.referenceAssets !== undefined) {
+      sets.push("reference_assets_json = ?");
+      params.push(JSON.stringify(patch.referenceAssets));
     }
     if (patch.actualCostUsd !== undefined) {
       sets.push("actual_cost_usd = ?");
@@ -1307,6 +1313,25 @@ export class SqlDatabaseRepository implements DatabaseProvider {
     const res = await this.sql.execute(
       `UPDATE generation_jobs SET status = ?, updated_at = ? WHERE id = ? AND status IN (${placeholders})`,
       [toStatus, now, id, ...fromStatuses]
+    );
+    return res.changes > 0;
+  }
+
+  async reclaimStaleJobForProcessing(
+    id: string,
+    staleBeforeIso: string,
+    toStatus: JobStatus
+  ): Promise<boolean> {
+    const now = new Date().toISOString();
+    const res = await this.sql.execute(
+      `UPDATE generation_jobs
+       SET status = ?, updated_at = ?
+       WHERE id = ?
+         AND (
+           (status = 'queued' AND updated_at < ?)
+           OR (status IN ('validating', 'submitting', 'processing') AND updated_at < ?)
+         )`,
+      [toStatus, now, id, staleBeforeIso, staleBeforeIso]
     );
     return res.changes > 0;
   }

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { apiError, withAuth } from "@/lib/api/http";
 import { JobService } from "@/lib/jobs/job-service";
 
+export const maxDuration = 60;
+
 export async function GET(
   req: Request,
   context: { params: Promise<{ id: string }> }
@@ -15,6 +17,12 @@ export async function GET(
   if (!initial) return apiError("Job not found", 404);
 
   if (
+    (initial.job.jobType === "image" || initial.job.jobType === "image_series") &&
+    !["completed", "failed", "cancelled"].includes(initial.job.status)
+  ) {
+    const svc = new JobService(ctx, db, storage);
+    await svc.advanceImageJobIfStale(id, 12_000);
+  } else if (
     (initial.job.jobType === "video_i2v" || initial.job.jobType === "video_t2v") &&
     ["queued", "processing", "downloading"].includes(initial.job.status)
   ) {

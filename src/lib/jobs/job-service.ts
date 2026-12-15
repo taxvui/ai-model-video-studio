@@ -298,17 +298,23 @@ export class JobService {
     return { ...created, deduplicated: false };
   }
 
-  async processImageJob(jobId: string): Promise<void> {
-    const claimed = await this.db.claimJobForProcessing(
-      jobId,
-      ["queued"],
-      "validating"
-    );
-    if (!claimed) return;
+  async processImageJob(
+    jobId: string,
+    opts?: { alreadyClaimed?: boolean; maxItemsThisPass?: number }
+  ): Promise<void> {
+    if (!opts?.alreadyClaimed) {
+      const claimed = await this.db.claimJobForProcessing(
+        jobId,
+        ["queued"],
+        "validating"
+      );
+      if (!claimed) return;
+    }
 
     const record = await this.db.getJobById(jobId);
     if (!record) return;
     const { job, items } = record;
+    if (job.status === "cancelled" || job.status === "completed") return;
 
     try {
       const fallbackPoseAngle =
@@ -374,16 +380,35 @@ export class JobService {
           }>)
         : [];
 
-      const concurrency = Math.max(1, Math.min(3, this.ctx.env.maxConcurrentImageJobs));
+      const alreadyCompletedItems = items.filter(
+        (i) => i.status === "completed" && Boolean(i.outputAssetId)
+      );
+      const pendingItems = items.filter(
+        (i) => !(i.status === "completed" && Boolean(i.outputAssetId))
+      );
+      const itemsToRun =
+        opts?.maxItemsThisPass && opts.maxItemsThisPass > 0
+          ? pendingItems.slice(0, opts.maxItemsThisPass)
+          : pendingItems;
+      const deferredCount = pendingItems.length - itemsToRun.length;
+
+      const concurrency = Math.max(
+        1,
+        Math.min(3, this.ctx.env.maxConcurrentImageJobs, itemsToRun.length || 1)
+      );
       let cursor = 0;
-      let completedCount = 0;
+      let completedCount = alreadyCompletedItems.length;
       let failedCount = 0;
-      const interactionIds: string[] = [];
-      const resolutionStrings: string[] = [];
+      const interactionIds: string[] = [
+        ...job.providerTaskIds,
+      ];
+      const resolutionStrings: string[] = job.actualResolution
+        ? [job.actualResolution]
+        : [];
 
       const runWorker = async () => {
-        while (cursor < items.length) {
-          const item = items[cursor];
+        while (cursor < itemsToRun.length) {
+          const item = itemsToRun[cursor];
           cursor += 1;
 
           // Check cancellation before each item
@@ -489,6 +514,20 @@ export class JobService {
       const latest = await this.db.getJobById(jobId);
       if (latest?.job.status === "cancelled") return;
 
+      if (deferredCount > 0) {
+        const pct = Math.min(
+          92,
+          20 + Math.round(((completedCount + failedCount) / items.length) * 75)
+        );
+        await this.db.updateJob(jobId, {
+          status: "queued",
+          progressPct: pct,
+          providerTaskIds: interactionIds,
+          actualResolution: resolutionStrings[0] ?? null,
+        });
+        return;
+      }
+
       if (completedCount === 0) {
         await this.db.updateJob(jobId, {
           status: "failed",
@@ -528,6 +567,49 @@ export class JobService {
         completedAt: new Date().toISOString(),
       });
     }
+  }
+
+  async advanceImageJobIfStale(
+    jobId: string,
+    staleMs = 15_000
+  ): Promise<boolean> {
+    const found = await this.db.getJobById(jobId);
+    if (!found) return false;
+    const { job, items } = found;
+    if (job.jobType !== "image" && job.jobType !== "image_series") return false;
+    if (["completed", "failed", "cancelled"].includes(job.status)) return false;
+
+    const updatedMs = Date.parse(job.updatedAt);
+    const ageMs = Number.isFinite(updatedMs) ? Date.now() - updatedMs : staleMs + 1;
+    const effectiveThreshold = job.status === "queued" ? 3_500 : staleMs;
+    if (ageMs < effectiveThreshold) {
+      return false;
+    }
+
+    const staleBeforeIso = new Date(Date.now() - effectiveThreshold + 500).toISOString();
+    const claimed = await this.db.reclaimStaleJobForProcessing(
+      jobId,
+      staleBeforeIso,
+      "validating"
+    );
+    if (!claimed) return false;
+
+    // Reset any unfinished items that were interrupted mid-flight back to queued
+    for (const item of items) {
+      if (!(item.status === "completed" && Boolean(item.outputAssetId))) {
+        await this.db.updateJobItem(item.id, {
+          status: "queued",
+          errorMessage: null,
+        });
+      }
+    }
+
+    // Run up to 2 items synchronously within this active HTTP request so serverless never freezes mid-call
+    await this.processImageJob(jobId, {
+      alreadyClaimed: true,
+      maxItemsThisPass: 2,
+    });
+    return true;
   }
 
   async createVideoJob(
@@ -657,7 +739,7 @@ export class JobService {
           cameraControl: input.cameraControl ?? undefined,
           motionSpeed: input.motionSpeed ?? "normal",
           qualityMode: input.qualityMode ?? (input.resolution === "720p" ? "std" : "pro"),
-          cfgScale: input.cfgScale ?? 0.5,
+          cfgScale: input.cfgScale,
           ...(input.options ?? {}),
         },
         aspectRatio: input.aspectRatio,
@@ -766,7 +848,9 @@ export class JobService {
             qualityMode:
               job.options.qualityMode === "std" ? "std" : "pro",
             cfgScale:
-              typeof job.options.cfgScale === "number" ? job.options.cfgScale : 0.5,
+              typeof job.options.cfgScale === "number"
+                ? job.options.cfgScale
+                : undefined,
             callbackUrl,
           });
           taskIds.push(submitted.taskId);
@@ -1038,10 +1122,8 @@ export class JobService {
     let processed = 0;
     for (const job of due) {
       if (job.jobType === "image" || job.jobType === "image_series") {
-        if (job.status === "queued") {
-          await this.processImageJob(job.id);
-          processed += 1;
-        }
+        const ran = await this.advanceImageJobIfStale(job.id, 12_000);
+        if (ran) processed += 1;
       } else {
         await this.advanceVideoJobIfDue(job.id, true);
         processed += 1;

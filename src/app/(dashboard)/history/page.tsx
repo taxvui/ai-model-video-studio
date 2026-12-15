@@ -82,6 +82,29 @@ export default function HistoryPage() {
     if (user) void loadJobs();
   }, [user, loadJobs]);
 
+  useEffect(() => {
+    const activeIds = jobs
+      .filter((j) => !["completed", "failed", "cancelled"].includes(j.status))
+      .map((j) => j.id);
+    if (activeIds.length === 0) return;
+
+    let disposed = false;
+    const timer = setTimeout(async () => {
+      for (const id of activeIds.slice(0, 3)) {
+        if (disposed) return;
+        await fetch(`/api/jobs/${id}`, { cache: "no-store" }).catch(() => null);
+      }
+      if (!disposed) {
+        await loadJobs();
+      }
+    }, 3500);
+
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, [jobs, loadJobs]);
+
   async function handleBulkDelete() {
     if (selectedIds.length === 0) return;
     const res = await fetch("/api/jobs/bulk-delete", {

@@ -40,6 +40,8 @@ const CreateVideoJobSchema = z.object({
   filmingStyle: z.string().max(200).optional(),
 });
 
+export const maxDuration = 60;
+
 export async function POST(req: Request) {
   const authRes = await withAuth(req);
   if (!authRes.ok) return authRes.response;
@@ -103,7 +105,7 @@ export async function POST(req: Request) {
     });
 
     if (!created.deduplicated) {
-      await scheduleBackground(service.submitVideoJob(created.job.id));
+      await scheduleBackground(() => service.submitVideoJob(created.job.id));
     }
 
     return NextResponse.json(

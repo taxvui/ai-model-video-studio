@@ -9,6 +9,8 @@ import {
 } from "@/lib/prompt/composer";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 
+export const maxDuration = 60;
+
 const CreateImageJobSchema = z.object({
   idempotencyKey: z.string().min(4).max(120).optional(),
   jobType: z.enum(["image", "image_series"]).default("image"),
@@ -211,7 +213,7 @@ export async function POST(req: Request) {
     });
 
     if (!created.deduplicated) {
-      await scheduleBackground(service.processImageJob(created.job.id));
+      await scheduleBackground(() => service.processImageJob(created.job.id));
     }
 
     return NextResponse.json(

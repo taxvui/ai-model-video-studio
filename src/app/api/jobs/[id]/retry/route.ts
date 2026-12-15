@@ -3,6 +3,8 @@ import { apiError, withAuth } from "@/lib/api/http";
 import { JobService } from "@/lib/jobs/job-service";
 import { scheduleBackground } from "@/lib/platform/env";
 
+export const maxDuration = 60;
+
 export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
@@ -36,7 +38,7 @@ export async function POST(
       outputCount: found.job.outputCount,
       options: found.job.options,
     });
-    await scheduleBackground(svc.processImageJob(created.job.id));
+    await scheduleBackground(() => svc.processImageJob(created.job.id));
     return NextResponse.json({ job: created.job, items: created.items }, { status: 202 });
   }
 
@@ -67,6 +69,6 @@ export async function POST(
       : undefined,
     options: found.job.options,
   });
-  await scheduleBackground(svc.submitVideoJob(created.job.id));
+  await scheduleBackground(() => svc.submitVideoJob(created.job.id));
   return NextResponse.json({ job: created.job, items: created.items }, { status: 202 });
 }

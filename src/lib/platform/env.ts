@@ -415,19 +415,44 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
   };
 }
 
-export async function scheduleBackground(task: Promise<unknown>): Promise<void> {
+export async function scheduleBackground(
+  work: Promise<unknown> | (() => Promise<unknown>)
+): Promise<void> {
+  const runSafe = async () => {
+    try {
+      await (typeof work === "function" ? work() : work);
+    } catch (err) {
+      console.error(
+        "[background-task-error]",
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  };
+
+  // 1. Cloudflare Workers waitUntil
   try {
     const mod = (await import(
       /* webpackIgnore: true */ "cloudflare:workers"
     )) as { waitUntil?: (p: Promise<unknown>) => void };
     if (typeof mod.waitUntil === "function") {
-      mod.waitUntil(task);
+      mod.waitUntil(runSafe());
       return;
     }
   } catch {
-    // Ignore outside Cloudflare Workers
+    // Outside Cloudflare Workers
   }
-  task.catch((err) => {
-    console.error("[background-task-error]", err instanceof Error ? err.message : String(err));
-  });
+
+  // 2. Next.js 15.1+/16 after() -> hooks into Netlify & Vercel serverless waitUntil
+  try {
+    const { after } = await import("next/server");
+    if (typeof after === "function") {
+      after(runSafe);
+      return;
+    }
+  } catch {
+    // Called outside a Next.js request scope (e.g. unit tests or CLI)
+  }
+
+  // 3. Direct fallback for standalone Node server / tests
+  void runSafe();
 }

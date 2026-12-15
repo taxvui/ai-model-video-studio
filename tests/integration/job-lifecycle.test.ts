@@ -111,6 +111,26 @@ describe("JobService Lifecycle Integration", () => {
       // User B must NOT see User A's job
       const forbiddenView = await db.getJobById(first.job.id, "user-b");
       expect(forbiddenView).toBeNull();
+
+      // Simulate a serverless job frozen in "validating" after returning HTTP 202
+      const frozen = await svc.createImageJob({
+        userId: "user-a",
+        jobType: "image",
+        model: "gemini-3-pro-image",
+        structuredPrompt: { scene: "Frozen serverless" },
+        promptText: "Recover me",
+        references: [],
+        aspectRatio: "9:16",
+        resolution: "2K",
+        outputCount: 1,
+      });
+      await db.claimJobForProcessing(frozen.job.id, ["queued"], "validating");
+      // Force stale check with staleMs = 0 to simulate >15s frozen Lambda container
+      const recovered = await svc.advanceImageJobIfStale(frozen.job.id, 0);
+      expect(recovered).toBe(true);
+      const afterRecovery = await db.getJobById(frozen.job.id, "user-a");
+      expect(afterRecovery?.job.status).toBe("completed");
+      expect(afterRecovery?.items[0].status).toBe("completed");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
