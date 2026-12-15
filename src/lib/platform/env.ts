@@ -48,6 +48,7 @@ export interface StudioEnvConfig {
   appEnv: "development" | "preview" | "production" | "test";
 
   databaseUrl?: string;
+  netlifyDbUrl?: string;
   storageProvider: "r2-binding" | "s3" | "vercel-blob" | "netlify-blobs" | "local-fs";
   storageBucket?: string;
   storageEndpoint?: string;
@@ -206,6 +207,21 @@ export async function getRuntimeContext(
       ? `https://${readVar(mergedBindings, "VERCEL_URL")}`
       : readVar(mergedBindings, "URL") ?? "http://localhost:3000");
 
+  const netlifyDbUrl = readVar(mergedBindings, "NETLIFY_DB_URL");
+  const databaseUrl =
+    readVar(mergedBindings, "DATABASE_URL") ??
+    netlifyDbUrl ??
+    readVar(mergedBindings, "NETLIFY_DATABASE_URL") ??
+    readVar(mergedBindings, "POSTGRES_URL");
+
+  const resolvedAdminEmail = (
+    readVar(mergedBindings, "ADMIN_EMAIL") ??
+    readVar(mergedBindings, "ADMIN_EMAI") ??
+    "admin@studio.local"
+  )
+    .trim()
+    .toLowerCase();
+
   const env: StudioEnvConfig = {
     geminiApiKey: readVar(mergedBindings, "GEMINI_API_KEY"),
     geminiImageModel:
@@ -227,7 +243,8 @@ export async function getRuntimeContext(
     appUrl: appUrl.replace(/\/+$/g, ""),
     appEnv,
 
-    databaseUrl: readVar(mergedBindings, "DATABASE_URL"),
+    databaseUrl,
+    netlifyDbUrl,
     storageProvider,
     storageBucket: readVar(mergedBindings, "STORAGE_BUCKET"),
     storageEndpoint: readVar(mergedBindings, "STORAGE_ENDPOINT"),
@@ -245,7 +262,7 @@ export async function getRuntimeContext(
     authSecret,
     authSecretConfigured: Boolean(explicitAuthSecret),
     netlifyBlobsContextConfigured,
-    adminEmail: readVar(mergedBindings, "ADMIN_EMAIL") ?? "admin@studio.local",
+    adminEmail: resolvedAdminEmail,
     adminInitialPassword: readVar(mergedBindings, "ADMIN_INITIAL_PASSWORD"),
     cronSecret: readVar(mergedBindings, "CRON_SECRET"),
 

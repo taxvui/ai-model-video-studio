@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createSqliteLocalProvider } from "@/lib/db/sqlite-local-provider";
 import { parseImageMetadata } from "@/lib/media/image-metadata";
 import { getRuntimeContext, getSafeDiagnosticStatus } from "@/lib/platform/env";
+import { ensureAdminBootstrapped, verifyCredentials } from "@/lib/security/auth";
 import { sanitizeForLog } from "@/lib/security/logger";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { validateSafeOutboundUrl } from "@/lib/security/ssrf";
@@ -65,6 +66,32 @@ describe("Security Controls", () => {
     } finally {
       if (prevSecret !== undefined) process.env.AUTH_SECRET = prevSecret;
     }
+  });
+
+  it("bootstraps and syncs admin from ADMIN_EMAIL or ADMIN_EMAI and detects NETLIFY_DB_URL", async () => {
+    const db = await createSqliteLocalProvider(":memory:");
+
+    // First bootstrap with default admin@studio.local
+    const ctx1 = await getRuntimeContext({
+      ADMIN_INITIAL_PASSWORD: "oldpassword123",
+    });
+    await ensureAdminBootstrapped(ctx1, db);
+
+    // Then simulate Netlify ADMIN_EMAI typo + updated password + NETLIFY_DB_URL
+    const ctx2 = await getRuntimeContext({
+      ADMIN_EMAI: "Owner@MyCompany.com ",
+      ADMIN_INITIAL_PASSWORD: "newpassword1984",
+      NETLIFY_DB_URL: "postgresql://user:pass@ep-netlify.neon.tech/neondb",
+    });
+    expect(ctx2.env.adminEmail).toBe("owner@mycompany.com");
+    expect(ctx2.env.databaseUrl).toContain("ep-netlify.neon.tech");
+    expect(ctx2.env.netlifyDbUrl).toContain("ep-netlify.neon.tech");
+
+    await ensureAdminBootstrapped(ctx2, db);
+    const verified = await verifyCredentials(db, "Owner@MyCompany.com", "newpassword1984");
+    expect(verified).not.toBeNull();
+    expect(verified?.email).toBe("owner@mycompany.com");
+    expect(verified?.role).toBe("admin");
   });
 
   it("enforces DB-backed rate limits", async () => {

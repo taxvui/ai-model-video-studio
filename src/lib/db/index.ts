@@ -16,7 +16,9 @@ export async function getDatabaseProvider(ctx: RuntimeContext): Promise<Database
     if (cachedPgProvider && cachedPgUrl === ctx.env.databaseUrl) {
       return cachedPgProvider;
     }
-    const provider = await createPostgresProvider(ctx.env.databaseUrl, ctx.runtime);
+    const provider = await createPostgresProvider(ctx.env.databaseUrl, ctx.runtime, {
+      useNetlifyDatabase: Boolean(ctx.env.netlifyDbUrl),
+    });
     if (ctx.runtime === "node") {
       cachedPgUrl = ctx.env.databaseUrl;
       cachedPgProvider = provider;

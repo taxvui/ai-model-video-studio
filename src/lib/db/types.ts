@@ -291,6 +291,7 @@ export interface DatabaseProvider {
   listUsers(): Promise<UserRecord[]>;
   createUser(user: Omit<UserRecord, "createdAt" | "updatedAt">): Promise<UserRecord>;
   updateUserRole(id: string, role: UserRole): Promise<void>;
+  updateUserPassword(id: string, passwordHash: string, role?: UserRole): Promise<void>;
   createSession(session: Omit<SessionRecord, "createdAt">): Promise<SessionRecord>;
   getSessionById(id: string): Promise<SessionRecord | null>;
   deleteSession(id: string): Promise<void>;

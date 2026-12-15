@@ -32,25 +32,35 @@ export async function ensureAdminBootstrapped(
   ctx: RuntimeContext,
   db: DatabaseProvider
 ): Promise<{ hasUsers: boolean }> {
+  const targetEmail = ctx.env.adminEmail.trim().toLowerCase();
+  const initialPw = ctx.env.adminInitialPassword;
+
+  if (initialPw && initialPw.length >= 8 && targetEmail) {
+    const existingAdmin = await db.getUserByEmail(targetEmail);
+    if (!existingAdmin) {
+      const hash = await pbkdf2HashPassword(initialPw);
+      await db.createUser({
+        id: crypto.randomUUID(),
+        email: targetEmail,
+        name: "Studio Admin",
+        role: "admin",
+        passwordHash: hash,
+      });
+      logEvent("info", "auth.admin_bootstrapped", { email: targetEmail });
+      return { hasUsers: true };
+    }
+
+    const matches = await pbkdf2VerifyPassword(initialPw, existingAdmin.passwordHash);
+    if (!matches || existingAdmin.role !== "admin") {
+      const newHash = await pbkdf2HashPassword(initialPw);
+      await db.updateUserPassword(existingAdmin.id, newHash, "admin");
+      logEvent("info", "auth.admin_synced_from_env", { email: targetEmail });
+    }
+    return { hasUsers: true };
+  }
+
   const existingUsers = await db.listUsers();
-  if (existingUsers.length > 0) {
-    return { hasUsers: true };
-  }
-
-  if (ctx.env.adminInitialPassword && ctx.env.adminInitialPassword.length >= 8) {
-    const hash = await pbkdf2HashPassword(ctx.env.adminInitialPassword);
-    await db.createUser({
-      id: crypto.randomUUID(),
-      email: ctx.env.adminEmail,
-      name: "Studio Admin",
-      role: "admin",
-      passwordHash: hash,
-    });
-    logEvent("info", "auth.admin_bootstrapped", { email: ctx.env.adminEmail });
-    return { hasUsers: true };
-  }
-
-  return { hasUsers: false };
+  return { hasUsers: existingUsers.length > 0 };
 }
 
 export async function createSessionCookieHeader(

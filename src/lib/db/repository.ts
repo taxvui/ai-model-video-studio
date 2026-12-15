@@ -329,6 +329,25 @@ export class SqlDatabaseRepository implements DatabaseProvider {
     ]);
   }
 
+  async updateUserPassword(
+    id: string,
+    passwordHash: string,
+    role?: UserRole
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    if (role) {
+      await this.sql.execute(
+        "UPDATE users SET password_hash = ?, role = ?, updated_at = ? WHERE id = ?",
+        [passwordHash, role, now, id]
+      );
+      return;
+    }
+    await this.sql.execute(
+      "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+      [passwordHash, now, id]
+    );
+  }
+
   async createSession(
     session: Omit<SessionRecord, "createdAt">
   ): Promise<SessionRecord> {

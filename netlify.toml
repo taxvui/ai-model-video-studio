@@ -9,7 +9,7 @@
 
 [functions]
   node_bundler = "esbuild"
-  included_files = ["migrations/**"]
+  included_files = ["migrations/**", "netlify/database/migrations/**"]
 
 # Modern Next.js SSR adapter is auto-managed by Netlify.
 # Do NOT add a SPA catch-all redirect (/* /index.html 200), which breaks SSR & API routes.

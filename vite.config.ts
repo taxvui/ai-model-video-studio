@@ -14,7 +14,7 @@ export default defineConfig({
   ],
   build: {
     rollupOptions: {
-      external: ["@netlify/blobs"],
+      external: ["@netlify/blobs", "@netlify/database", "pg"],
     },
   },
 });

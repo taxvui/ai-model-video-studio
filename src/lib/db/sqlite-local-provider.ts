@@ -70,6 +70,21 @@ export async function createSqliteLocalProvider(
       db.exec(schemaSql);
     }
     if (resolvedPath !== ":memory:") {
+      const countRow = db
+        .prepare("SELECT COUNT(*) AS cnt FROM atlas_assets")
+        .get() as { cnt?: number } | undefined;
+      if (!countRow?.cnt) {
+        const seedPath = path.resolve(
+          process.cwd(),
+          "netlify",
+          "database",
+          "migrations",
+          "20261215000200_seed_pose_atlas.sql"
+        );
+        if (fs.existsSync(seedPath)) {
+          db.exec(fs.readFileSync(seedPath, "utf8"));
+        }
+      }
       initializedPaths.add(resolvedPath);
     }
   }
