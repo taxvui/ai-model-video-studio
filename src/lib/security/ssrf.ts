@@ -1,0 +1,140 @@
+const DEFAULT_ALLOWED_MEDIA_SUFFIXES = [
+  "klingai.com",
+  "kwai.net",
+  "kwaicdn.com",
+  "ai-portrait-gallery.pages.dev",
+  "raw.githubusercontent.com",
+  "hruiccc.github.io",
+  "public.blob.vercel-storage.com",
+  "r2.cloudflarestorage.com",
+];
+
+function isPrivateOrReservedIpv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => Number.parseInt(p, 10));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b] = nums;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link-local & cloud metadata 169.254.169.254
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+}
+
+function isPrivateOrReservedHost(hostname: string, allowLocalhost: boolean): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    lower === "localhost" ||
+    lower.endsWith(".localhost") ||
+    lower.endsWith(".local") ||
+    lower.endsWith(".internal")
+  ) {
+    return !allowLocalhost;
+  }
+  if (lower === "::1" || lower === "::" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) {
+    return true;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(lower)) {
+    return isPrivateOrReservedIpv4(lower);
+  }
+  // Numeric / octal / hex IP obfuscation checks
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+export interface SafeUrlOptions {
+  extraAllowedHosts?: string[];
+  allowHttpInDev?: boolean;
+  isDevelopment?: boolean;
+}
+
+export function validateSafeOutboundUrl(
+  rawUrl: string,
+  options: SafeUrlOptions = {}
+): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("Invalid URL format");
+  }
+
+  const isDev = Boolean(options.isDevelopment);
+  const allowHttp = Boolean(options.allowHttpInDev && isDev);
+  if (parsed.protocol !== "https:" && !(allowHttp && parsed.protocol === "http:")) {
+    throw new Error(`Disallowed URL protocol: ${parsed.protocol}`);
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error("URLs with embedded credentials are not allowed");
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (isPrivateOrReservedHost(hostname, isDev && allowHttp)) {
+    throw new Error(`Blocked private or internal host: ${hostname}`);
+  }
+
+  const allowlist = [
+    ...DEFAULT_ALLOWED_MEDIA_SUFFIXES,
+    ...(options.extraAllowedHosts ?? []).map((h) => h.toLowerCase()).filter(Boolean),
+  ];
+
+  const isAllowed = allowlist.some(
+    (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`)
+  );
+  if (!isAllowed) {
+    throw new Error(`Host is not in the permitted media allowlist: ${hostname}`);
+  }
+
+  return parsed;
+}
+
+export async function ssrfSafeFetch(
+  rawUrl: string,
+  init: RequestInit = {},
+  options: SafeUrlOptions & { maxBytes?: number; timeoutMs?: number } = {}
+): Promise<Response> {
+  const safeUrl = validateSafeOutboundUrl(rawUrl, options);
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(safeUrl.toString(), {
+      ...init,
+      redirect: "manual",
+      signal: init.signal ?? controller.signal,
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) {
+        throw new Error("Redirect response missing Location header");
+      }
+      const nextUrl = new URL(loc, safeUrl).toString();
+      validateSafeOutboundUrl(nextUrl, options);
+      return await fetch(nextUrl, {
+        ...init,
+        redirect: "error",
+        signal: init.signal ?? controller.signal,
+      });
+    }
+
+    const contentLengthHeader = res.headers.get("content-length");
+    if (options.maxBytes && contentLengthHeader) {
+      const size = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(size) && size > options.maxBytes) {
+        throw new Error(`Remote payload exceeds max allowed size (${size} > ${options.maxBytes})`);
+      }
+    }
+
+    return res;
+  } finally {
+    clearTimeout(timer);
+  }
+}

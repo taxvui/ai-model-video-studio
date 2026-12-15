@@ -1,0 +1,637 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Info,
+  Search,
+  Sparkles,
+  Upload,
+  UserPlus,
+} from "lucide-react";
+import { useStudio, type SelectedReferenceChip } from "@/components/providers/StudioProvider";
+
+export interface AtlasItemDTO {
+  id: string;
+  atlasKind: "face" | "model" | "outfit" | "pose";
+  externalCode: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  subCategory: string;
+  hairKey: string;
+  hairStyle: string;
+  colorKey: string;
+  materialKey: string;
+  seasonKey: string;
+  styleTags: string[];
+  poseAction: string;
+  angles: Array<{
+    angle: string;
+    previewThumbUrl?: string | null;
+    previewFullUrl?: string | null;
+  }>;
+  width: number | null;
+  height: number | null;
+  mirrorStatus: string;
+  sourceName: string;
+  license: string;
+  thumbUrl: string | null;
+  fullUrl: string | null;
+}
+
+export interface UserUploadDTO {
+  id: string;
+  assetKind: string;
+  label: string;
+  mimeType: string;
+  width: number | null;
+  height: number | null;
+  signedUrl: string;
+}
+
+interface AtlasBrowserProps {
+  kind: "face" | "model" | "outfit" | "pose";
+  titleVi: string;
+  titleEn: string;
+  subtitleVi: string;
+  subtitleEn: string;
+  onSaveCharacterClick?: (chip: SelectedReferenceChip) => void;
+}
+
+export function AtlasBrowser({
+  kind,
+  titleVi,
+  titleEn,
+  subtitleVi,
+  subtitleEn,
+  onSaveCharacterClick,
+}: AtlasBrowserProps) {
+  const { locale, draft, updateDraft, pushToast } = useStudio();
+  const [items, setItems] = useState<AtlasItemDTO[]>([]);
+  const [uploads, setUploads] = useState<UserUploadDTO[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+
+  const [search, setSearch] = useState("");
+  const [hairKey, setHairKey] = useState("");
+  const [colorKey, setColorKey] = useState("");
+  const [materialKey, setMaterialKey] = useState("");
+  const [seasonKey, setSeasonKey] = useState("");
+  const [poseAction, setPoseAction] = useState("");
+  const [category, setCategory] = useState("");
+
+  const [facets, setFacets] = useState<{
+    categories: string[];
+    hairs: string[];
+    colors: string[];
+    materials: string[];
+    seasons: string[];
+    poseActions: string[];
+  }>({
+    categories: [],
+    hairs: [],
+    colors: [],
+    materials: [],
+    seasons: [],
+    poseActions: [],
+  });
+
+  const [selectedAngles, setSelectedAngles] = useState<Record<string, string>>({});
+  const [uploading, setUploading] = useState(false);
+
+  const fetchCatalog = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        kind,
+        page: String(page),
+        pageSize: "24",
+      });
+      if (search.trim()) qs.set("search", search.trim());
+      if (hairKey) qs.set("hairKey", hairKey);
+      if (colorKey) qs.set("colorKey", colorKey);
+      if (materialKey) qs.set("materialKey", materialKey);
+      if (seasonKey) qs.set("seasonKey", seasonKey);
+      if (poseAction) qs.set("poseAction", poseAction);
+      if (category) qs.set("category", category);
+
+      const uploadKind = kind === "outfit" ? "outfit" : kind;
+      const [atlasRes, upRes] = await Promise.all([
+        fetch(`/api/atlas?${qs.toString()}`),
+        fetch(`/api/uploads?kind=${uploadKind}`),
+      ]);
+
+      if (atlasRes.ok) {
+        const data = await atlasRes.json();
+        setItems(data.items ?? []);
+        setTotal(data.total ?? 0);
+        if (data.summary?.facets) setFacets(data.summary.facets);
+      }
+      if (upRes.ok) {
+        const upData = await upRes.json();
+        setUploads(upData.items ?? []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [kind, page, search, hairKey, colorKey, materialKey, seasonKey, poseAction, category]);
+
+  useEffect(() => {
+    void fetchCatalog();
+  }, [fetchCatalog]);
+
+  function isSelected(ref: string): boolean {
+    if (kind === "face") return draft.faceRef?.ref === ref;
+    if (kind === "model") return draft.modelRef?.ref === ref;
+    if (kind === "outfit") return draft.outfitRefs.some((o) => o.ref === ref);
+    return draft.poseRefs.some((p) => p.ref === ref);
+  }
+
+  function toggleSelect(chip: SelectedReferenceChip, angle?: string) {
+    if (kind === "face") {
+      updateDraft({ faceRef: draft.faceRef?.ref === chip.ref ? undefined : chip });
+    } else if (kind === "model") {
+      updateDraft({ modelRef: draft.modelRef?.ref === chip.ref ? undefined : chip });
+    } else if (kind === "outfit") {
+      const exists = draft.outfitRefs.some((o) => o.ref === chip.ref);
+      updateDraft({
+        outfitRefs: exists
+          ? draft.outfitRefs.filter((o) => o.ref !== chip.ref)
+          : [...draft.outfitRefs, chip],
+      });
+    } else {
+      const exists = draft.poseRefs.some((p) => p.ref === chip.ref);
+      updateDraft({
+        poseRefs: exists
+          ? draft.poseRefs.filter((p) => p.ref !== chip.ref)
+          : [...draft.poseRefs, chip],
+        ...(angle ? { poseAngle: angle } : {}),
+      });
+    }
+    pushToast({
+      kind: "success",
+      title: locale === "vi" ? "Đã cập nhật tham chiếu" : "Reference updated",
+      description: chip.label,
+    });
+  }
+
+  async function handleCustomUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("kind", kind);
+      fd.append("label", file.name);
+      const res = await fetch("/api/uploads", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Upload failed");
+      }
+      pushToast({
+        kind: "success",
+        title: locale === "vi" ? "Tải ảnh riêng thành công" : "Custom reference uploaded",
+        description: data.asset.label,
+      });
+      await fetchCatalog();
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Lỗi tải lên" : "Upload failed",
+        description: err instanceof Error ? err.message : "Error",
+      });
+    } finally {
+      setUploading(false);
+      e.target.value = "";
+    }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / 24));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">{locale === "vi" ? titleVi : titleEn}</h1>
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">
+            {locale === "vi" ? subtitleVi : subtitleEn}
+          </p>
+        </div>
+
+        <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-500">
+          <Upload className="h-4 w-4" />
+          {uploading
+            ? locale === "vi"
+              ? "Đang tải..."
+              : "Uploading..."
+            : locale === "vi"
+              ? "Tải ảnh tham chiếu riêng"
+              : "Upload Custom Reference"}
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={handleCustomUpload}
+          />
+        </label>
+      </div>
+
+      {kind === "pose" && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 text-xs text-sky-200">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+          <span>
+            {locale === "vi"
+              ? "Ảnh mannequin tư thế được dùng làm tham chiếu hình ảnh bố cục & động tác cơ thể cho Gemini, không phải dữ liệu keypoint/OpenPose."
+              : "Mannequin pose images are treated strictly as visual posture & composition references for Gemini, not OpenPose keypoints."}
+          </span>
+        </div>
+      )}
+
+      {kind === "face" && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 text-xs text-indigo-200">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400" />
+          <span>
+            {locale === "vi"
+              ? "Bộ dữ liệu Portrait Atlas (CC0 1.0) chỉ lọc theo mã mẫu, kiểu tóc và phong cách hiển thị — hệ thống không tự suy đoán thuộc tính nhạy cảm từ khuôn mặt."
+              : "Portrait Atlas (CC0 1.0) filters strictly by model code, hair length, and styling metadata — no sensitive attributes are inferred from faces."}
+          </span>
+        </div>
+      )}
+
+      {/* Custom Uploads Section */}
+      {uploads.length > 0 && (
+        <div className="studio-card p-4">
+          <h2 className="mb-3 text-sm font-semibold">
+            {locale === "vi" ? "Ảnh bạn đã tải lên riêng" : "Your Uploaded References"} (
+            {uploads.length})
+          </h2>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-6">
+            {uploads.map((u) => {
+              const ref = `asset:${u.id}`;
+              const active = isSelected(ref);
+              return (
+                <div
+                  key={u.id}
+                  className={`group overflow-hidden rounded-xl border p-1.5 transition ${
+                    active
+                      ? "border-indigo-500 bg-indigo-500/15"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                  }`}
+                >
+                  <img
+                    src={u.signedUrl}
+                    alt={u.label}
+                    className="aspect-[3/4] w-full rounded-lg object-cover"
+                  />
+                  <p className="mt-1.5 truncate px-1 text-[11px] font-medium">{u.label}</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleSelect({
+                        ref,
+                        label: u.label,
+                        thumbUrl: u.signedUrl,
+                      })
+                    }
+                    className={`mt-1.5 w-full rounded-lg py-1 text-[11px] font-semibold ${
+                      active
+                        ? "bg-indigo-600 text-white"
+                        : "bg-[var(--bg-surface)] hover:bg-indigo-600/20"
+                    }`}
+                  >
+                    {active
+                      ? locale === "vi"
+                        ? "Đã chọn"
+                        : "Selected"
+                      : locale === "vi"
+                        ? "Dùng tham chiếu"
+                        : "Use Ref"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Filter Bar */}
+      <div className="studio-card grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="relative sm:col-span-2">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-secondary)]" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder={
+              locale === "vi"
+                ? "Tìm theo mã mẫu, tên, kiểu tóc, thẻ..."
+                : "Search by code, name, hair, tags..."
+            }
+            className="studio-input w-full py-2 pl-9 pr-3 text-sm"
+          />
+        </div>
+
+        {(kind === "face" || kind === "model") && (
+          <select
+            value={hairKey}
+            onChange={(e) => {
+              setHairKey(e.target.value);
+              setPage(1);
+            }}
+            className="studio-input px-3 py-2 text-sm"
+          >
+            <option value="">
+              {locale === "vi" ? "Tất cả độ dài tóc" : "All hair lengths"}
+            </option>
+            {facets.hairs.map((h) => (
+              <option key={h} value={h}>
+                {h}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {kind === "outfit" && (
+          <>
+            <select
+              value={category}
+              onChange={(e) => {
+                setCategory(e.target.value);
+                setPage(1);
+              }}
+              className="studio-input px-3 py-2 text-sm"
+            >
+              <option value="">{locale === "vi" ? "Loại trang phục" : "Garment group"}</option>
+              {facets.categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              value={colorKey}
+              onChange={(e) => {
+                setColorKey(e.target.value);
+                setPage(1);
+              }}
+              className="studio-input px-3 py-2 text-sm"
+            >
+              <option value="">{locale === "vi" ? "Màu sắc" : "All colors"}</option>
+              {facets.colors.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              value={materialKey}
+              onChange={(e) => {
+                setMaterialKey(e.target.value);
+                setPage(1);
+              }}
+              className="studio-input px-3 py-2 text-sm"
+            >
+              <option value="">{locale === "vi" ? "Chất liệu" : "All materials"}</option>
+              {facets.materials.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <select
+              value={seasonKey}
+              onChange={(e) => {
+                setSeasonKey(e.target.value);
+                setPage(1);
+              }}
+              className="studio-input px-3 py-2 text-sm"
+            >
+              <option value="">{locale === "vi" ? "Mùa" : "All seasons"}</option>
+              {facets.seasons.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+
+        {kind === "pose" && (
+          <select
+            value={poseAction}
+            onChange={(e) => {
+              setPoseAction(e.target.value);
+              setPage(1);
+            }}
+            className="studio-input px-3 py-2 text-sm"
+          >
+            <option value="">{locale === "vi" ? "Tất cả động tác" : "All pose actions"}</option>
+            <option value="standing">{locale === "vi" ? "Đứng (Standing)" : "Standing"}</option>
+            <option value="sitting">{locale === "vi" ? "Ngồi (Sitting)" : "Sitting"}</option>
+            <option value="walking">{locale === "vi" ? "Đi bộ (Walking)" : "Walking"}</option>
+            <option value="posing">{locale === "vi" ? "Tạo dáng (Posing)" : "Posing"}</option>
+            <option value="holding_product">
+              {locale === "vi" ? "Cầm sản phẩm / Đạo cụ" : "Holding Product / Prop"}
+            </option>
+            <option value="interacting">
+              {locale === "vi" ? "Tương tác" : "Interacting"}
+            </option>
+          </select>
+        )}
+      </div>
+
+      {/* Gallery Grid */}
+      {loading ? (
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div
+              key={i}
+              className="h-72 animate-pulse rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+            />
+          ))}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="studio-card p-12 text-center">
+          <Sparkles className="mx-auto mb-3 h-8 w-8 text-[var(--text-secondary)]" />
+          <p className="text-sm font-semibold">
+            {locale === "vi"
+              ? "Chưa có dữ liệu Atlas phù hợp hoặc chưa import catalog."
+              : "No matching Atlas entries found or catalog not imported yet."}
+          </p>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+            {locale === "vi"
+              ? "Chạy `npm run atlas:import` trên server để nạp 3.194 mẫu từ RuiC-PoseAtlas."
+              : "Run `npm run atlas:import` to ingest the RuiC-PoseAtlas catalog."}
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+          {items.map((item) => {
+            const ref = `atlas:${item.id}`;
+            const active = isSelected(ref);
+            const activeAngle = selectedAngles[item.id] ?? item.angles[0]?.angle ?? "front";
+            const angleObj = item.angles.find((a) => a.angle === activeAngle);
+            const displayUrl = angleObj?.previewThumbUrl || item.thumbUrl;
+
+            return (
+              <div
+                key={item.id}
+                className={`studio-card flex flex-col overflow-hidden transition ${
+                  active ? "ring-2 ring-indigo-500" : ""
+                }`}
+              >
+                <div className="relative aspect-[3/4] w-full bg-[var(--bg-elevated)]">
+                  {displayUrl ? (
+                    <img
+                      src={displayUrl}
+                      alt={item.title}
+                      loading="lazy"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full flex-col items-center justify-center p-4 text-center text-xs text-[var(--text-secondary)]">
+                      <span>{item.externalCode}</span>
+                      <span className="mt-1 text-[10px]">
+                        {locale === "vi"
+                          ? "Chưa mirror ảnh về Storage"
+                          : "Not mirrored to Storage yet"}
+                      </span>
+                    </div>
+                  )}
+                  <span className="absolute left-2 top-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-mono text-white">
+                    {item.externalCode}
+                  </span>
+                </div>
+
+                <div className="flex flex-1 flex-col justify-between p-3">
+                  <div>
+                    <p className="line-clamp-1 text-xs font-semibold">{item.title}</p>
+                    <p className="mt-0.5 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
+                      {item.subtitle || item.hairStyle || item.category}
+                    </p>
+                    <p className="mt-1 truncate text-[10px] text-[var(--text-secondary)]">
+                      {item.license}
+                    </p>
+
+                    {kind === "pose" && item.angles.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {item.angles.map((a) => (
+                          <button
+                            key={a.angle}
+                            type="button"
+                            onClick={() =>
+                              setSelectedAngles((prev) => ({
+                                ...prev,
+                                [item.id]: a.angle,
+                              }))
+                            }
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              activeAngle === a.angle
+                                ? "bg-indigo-600 text-white"
+                                : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            {a.angle}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-3 flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        toggleSelect(
+                          {
+                            ref,
+                            label: item.title,
+                            thumbUrl: displayUrl,
+                            meta: item.externalCode,
+                          },
+                          activeAngle
+                        )
+                      }
+                      className={`flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 text-xs font-semibold ${
+                        active
+                          ? "bg-indigo-600 text-white"
+                          : "border border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]"
+                      }`}
+                    >
+                      {active && <Check className="h-3.5 w-3.5" />}
+                      {active
+                        ? locale === "vi"
+                          ? "Đã chọn"
+                          : "Selected"
+                        : locale === "vi"
+                          ? "Chọn"
+                          : "Select"}
+                    </button>
+
+                    {(kind === "face" || kind === "model") && onSaveCharacterClick && (
+                      <button
+                        type="button"
+                        title={
+                          locale === "vi"
+                            ? "Lưu thành Character Profile"
+                            : "Save as Character Profile"
+                        }
+                        onClick={() =>
+                          onSaveCharacterClick({
+                            ref,
+                            label: item.title,
+                            thumbUrl: displayUrl,
+                            meta: item.hairStyle || item.hairKey,
+                          })
+                        }
+                        className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs hover:bg-[var(--bg-elevated)]"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Pagination */}
+      <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-4 text-xs">
+        <span className="text-[var(--text-secondary)]">
+          {locale === "vi" ? "Tổng cộng" : "Total"}: {total} ·{" "}
+          {locale === "vi" ? "Trang" : "Page"} {page}/{totalPages}
+        </span>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            {locale === "vi" ? "Trước" : "Prev"}
+          </button>
+          <button
+            type="button"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
+          >
+            {locale === "vi" ? "Sau" : "Next"}
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

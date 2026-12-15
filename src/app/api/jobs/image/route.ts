@@ -1,0 +1,227 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
+import { JobService } from "@/lib/jobs/job-service";
+import { scheduleBackground } from "@/lib/platform/env";
+import {
+  composeCharacterSeriesPrompts,
+  composeStructuredImagePrompt,
+} from "@/lib/prompt/composer";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+
+const CreateImageJobSchema = z.object({
+  idempotencyKey: z.string().min(4).max(120).optional(),
+  jobType: z.enum(["image", "image_series"]).default("image"),
+  model: z.string().min(1).optional(),
+  outputCount: z.number().int().min(1).max(10).default(1),
+  character: z
+    .object({
+      profileId: z.string().optional(),
+      characterCode: z.string().optional(),
+      referenceImage: z.string().optional(),
+      additionalApprovedRefs: z.array(z.string()).optional(),
+      identityDescription: z.string().optional(),
+      hair: z.string().optional(),
+      distinguishingFeatures: z.string().optional(),
+      identityLock: z.boolean().default(true),
+      useApprovedOutputsAsRef: z.boolean().default(true),
+    })
+    .optional(),
+  outfit: z
+    .object({
+      referenceImages: z.array(z.string()).default([]),
+      accessories: z.array(z.string()).optional(),
+      description: z.string().optional(),
+      outfitLock: z.boolean().default(true),
+    })
+    .optional(),
+  pose: z
+    .object({
+      referenceImages: z.array(z.string()).default([]),
+      description: z.string().optional(),
+      cameraAngle: z.string().optional(),
+    })
+    .optional(),
+  product: z
+    .object({
+      productId: z.string().optional(),
+      referenceImages: z.array(z.string()).default([]),
+      name: z.string().optional(),
+      description: z.string().optional(),
+      highlights: z.array(z.string()).optional(),
+      exactColors: z.string().optional(),
+      exactMaterials: z.string().optional(),
+      preservePackaging: z.boolean().default(true),
+      preserveLogoText: z.boolean().default(true),
+    })
+    .optional(),
+  scene: z.string().default("Clean commercial studio set"),
+  background: z.string().optional(),
+  style: z
+    .enum(["studio", "editorial", "lifestyle", "commercial", "cinematic"])
+    .default("commercial"),
+  realismLevel: z
+    .enum(["photorealistic", "hyperreal", "editorial_film"])
+    .default("photorealistic"),
+  lighting: z.string().default("Soft diffused commercial key light"),
+  cameraAngle: z.string().default("eye-level medium shot"),
+  lens: z.string().default("85mm f/2.0 portrait prime"),
+  depthOfField: z.string().default("shallow natural bokeh"),
+  aspectRatio: z
+    .enum(["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"])
+    .default("9:16"),
+  resolution: z.enum(["Auto", "1K", "2K", "4K", "8K"]).default("2K"),
+  negativePrompt: z.string().optional(),
+  autoVariations: z.boolean().default(false),
+  manualPromptOverride: z.string().optional(),
+  seriesVariants: z
+    .array(
+      z.object({
+        poseRef: z.string().optional(),
+        poseDescription: z.string().optional(),
+        cameraAngle: z.string().optional(),
+        scene: z.string().optional(),
+      })
+    )
+    .max(10)
+    .optional(),
+});
+
+export async function POST(req: Request) {
+  const authRes = await withAuth(req);
+  if (!authRes.ok) return authRes.response;
+  const { ctx, db, storage, user } = authRes.value;
+
+  const rl = await checkRateLimit(db, "jobs_image", user.id, 20, 60_000);
+  if (!rl.allowed) {
+    return apiError("Image generation rate limit exceeded. Please wait a minute.", 429);
+  }
+
+  if (!ctx.env.geminiApiKey) {
+    return apiError(
+      "GEMINI_API_KEY is not configured in server ENV. Cannot submit real Gemini image generation.",
+      503
+    );
+  }
+
+  const parsed = await parseJsonBody(req, CreateImageJobSchema);
+  if (!parsed.ok) return parsed.response;
+
+  const data = parsed.data;
+  const model = data.model || ctx.env.geminiImageModel;
+
+  // Hydrate CharacterProfile references if selected
+  let characterInput = data.character;
+  if (data.character?.profileId) {
+    const profile = await db.getCharacterProfileById(
+      data.character.profileId,
+      user.id
+    );
+    if (profile) {
+      const approvedRefs =
+        profile.useApprovedOutputsAsRef &&
+        data.character.useApprovedOutputsAsRef !== false
+          ? profile.approvedOutputAssetIds.map((id) => `asset:${id}`)
+          : [];
+      characterInput = {
+        ...data.character,
+        characterCode: profile.characterCode,
+        referenceImage: data.character.referenceImage || profile.primaryFaceRef,
+        additionalApprovedRefs: approvedRefs,
+        identityDescription:
+          data.character.identityDescription || profile.identityDescription,
+        hair:
+          data.character.hair ||
+          [profile.hairStyle, profile.hairColor].filter(Boolean).join(", "),
+        distinguishingFeatures:
+          data.character.distinguishingFeatures || profile.distinguishingFeatures,
+        identityLock: profile.attributeLocks.face,
+      };
+    }
+  }
+
+  const composeInput = {
+    model,
+    character: characterInput,
+    outfit: data.outfit,
+    pose: data.pose,
+    product: data.product,
+    scene: data.scene,
+    background: data.background,
+    style: data.style,
+    realismLevel: data.realismLevel,
+    lighting: data.lighting,
+    cameraAngle: data.cameraAngle,
+    lens: data.lens,
+    depthOfField: data.depthOfField,
+    aspectRatio: data.aspectRatio,
+    resolution: data.resolution,
+    negativePrompt: data.negativePrompt,
+    autoVariations: data.autoVariations,
+    manualPromptOverride: data.manualPromptOverride,
+  };
+
+  const composed = composeStructuredImagePrompt(composeInput);
+
+  let seriesPrompts: Array<{
+    promptText: string;
+    structuredPrompt: Record<string, unknown>;
+  }> | undefined;
+
+  if (data.jobType === "image_series" && data.seriesVariants && data.seriesVariants.length > 0) {
+    seriesPrompts = composeCharacterSeriesPrompts(composeInput, data.seriesVariants).map(
+      (c) => ({
+        promptText: c.finalPromptText,
+        structuredPrompt: c.structuredJson as unknown as Record<string, unknown>,
+      })
+    );
+  }
+
+  const service = new JobService(ctx, db, storage);
+  try {
+    const created = await service.createImageJob({
+      userId: user.id,
+      jobType: data.jobType,
+      model,
+      idempotencyKey: data.idempotencyKey,
+      structuredPrompt: composed.structuredJson as unknown as Record<string, unknown>,
+      promptText: composed.finalPromptText,
+      seriesPrompts,
+      negativePrompt: data.negativePrompt,
+      references: composed.orderedReferenceRefs.map((r) => ({
+        ref: r.ref,
+        role: r.role,
+      })),
+      aspectRatio: data.aspectRatio,
+      resolution: data.resolution,
+      outputCount:
+        data.jobType === "image_series" && seriesPrompts
+          ? Math.min(ctx.env.maxImageCount, Math.max(data.outputCount, seriesPrompts.length))
+          : data.outputCount,
+      options: {
+        style: data.style,
+        realismLevel: data.realismLevel,
+        autoVariations: data.autoVariations,
+      },
+    });
+
+    if (!created.deduplicated) {
+      await scheduleBackground(service.processImageJob(created.job.id));
+    }
+
+    return NextResponse.json(
+      {
+        job: created.job,
+        items: created.items,
+        deduplicated: created.deduplicated,
+        warnings: composed.warnings,
+      },
+      { status: 202 }
+    );
+  } catch (err) {
+    return apiError(
+      err instanceof Error ? err.message : "Failed to create image job",
+      400
+    );
+  }
+}

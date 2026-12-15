@@ -1,0 +1,965 @@
+import {
+  estimateImageJobCostUsd,
+  estimateVideoJobCostUsd,
+  getVideoModelCapability,
+  validateImageJobCapabilities,
+  validateVideoJobCapabilities,
+  type ImageAspectRatio,
+  type ImageResolution,
+  type VideoAspectRatio,
+  type VideoDuration,
+  type VideoMode,
+  type VideoResolution,
+} from "@/lib/capabilities/matrix";
+import type {
+  DatabaseProvider,
+  GenerationJobItemRecord,
+  GenerationJobRecord,
+} from "@/lib/db/types";
+import { parseImageMetadata, parseVideoMagicBytes } from "@/lib/media/image-metadata";
+import type { RuntimeContext } from "@/lib/platform/env";
+import { GeminiImageProvider } from "@/lib/providers/image/gemini-image-provider";
+import type { ImageProvider, ImageReferencePayload } from "@/lib/providers/image/types";
+import { KlingVideoProvider } from "@/lib/providers/video/kling-video-provider";
+import type { VideoProvider } from "@/lib/providers/video/types";
+import { bytesToBase64, signPayloadToken } from "@/lib/security/crypto";
+import { logEvent } from "@/lib/security/logger";
+import { ssrfSafeFetch } from "@/lib/security/ssrf";
+import { readStreamToBytes, type StorageProvider } from "@/lib/storage/types";
+
+export interface JobReferenceInput {
+  ref: string; // e.g. "atlas:face:f71f980dde3" or "asset:<uuid>"
+  role: string;
+}
+
+export interface CreateImageJobInput {
+  userId: string;
+  jobType: "image" | "image_series";
+  model: string;
+  idempotencyKey?: string;
+  structuredPrompt: Record<string, unknown>;
+  promptText: string;
+  seriesPrompts?: Array<{ promptText: string; structuredPrompt: Record<string, unknown> }>;
+  negativePrompt?: string;
+  references: JobReferenceInput[];
+  aspectRatio: ImageAspectRatio;
+  resolution: ImageResolution;
+  outputCount: number;
+  options?: Record<string, unknown>;
+}
+
+export interface CreateVideoJobInput {
+  userId: string;
+  mode: VideoMode;
+  model: string;
+  idempotencyKey?: string;
+  prompt: string;
+  negativePrompt?: string;
+  firstFrameAssetId?: string;
+  lastFrameAssetId?: string;
+  aspectRatio: VideoAspectRatio;
+  resolution: VideoResolution;
+  durationSeconds: VideoDuration;
+  outputCount: number;
+  nativeAudio?: boolean;
+  multiShot?: boolean;
+  cameraControl?: string;
+  motionSpeed?: "slow" | "normal" | "dynamic";
+  qualityMode?: "std" | "pro";
+  cfgScale?: number;
+  options?: Record<string, unknown>;
+}
+
+export class JobService {
+  private readonly imageProvider: ImageProvider;
+  private readonly videoProvider: VideoProvider;
+
+  constructor(
+    private readonly ctx: RuntimeContext,
+    private readonly db: DatabaseProvider,
+    private readonly storage: StorageProvider,
+    deps?: {
+      imageProvider?: ImageProvider;
+      videoProvider?: VideoProvider;
+    }
+  ) {
+    this.imageProvider =
+      deps?.imageProvider ??
+      new GeminiImageProvider(ctx.env.geminiApiKey, ctx.env.geminiApiBaseUrl);
+    this.videoProvider =
+      deps?.videoProvider ??
+      new KlingVideoProvider(ctx.env.klingApiBaseUrl, {
+        apiKey: ctx.env.klingApiKey,
+        accessKey: ctx.env.klingAccessKey,
+        secretKey: ctx.env.klingSecretKey,
+      });
+  }
+
+  private getAllowedExtraHosts(): string[] {
+    const hosts: string[] = [];
+    for (const raw of [this.ctx.env.storagePublicBaseUrl, this.ctx.env.storageEndpoint]) {
+      if (!raw) continue;
+      try {
+        hosts.push(new URL(raw).hostname);
+      } catch {
+        // ignore invalid url
+      }
+    }
+    return hosts;
+  }
+
+  async resolveReferenceBytes(
+    userId: string,
+    ref: string
+  ): Promise<{ bytes: Uint8Array; mimeType: string; label: string }> {
+    if (ref.startsWith("asset:")) {
+      const assetId = ref.slice("asset:".length);
+      const asset = await this.db.getUserAssetById(assetId, userId);
+      if (!asset) {
+        throw new Error(`Referenced user asset not found or unauthorized: ${assetId}`);
+      }
+      const obj = await this.storage.getObject(asset.storageKey);
+      if (!obj) {
+        throw new Error(`Storage object missing for asset ${assetId}`);
+      }
+      const bytes = await readStreamToBytes(obj.body);
+      return { bytes, mimeType: asset.mimeType, label: asset.label };
+    }
+
+    const atlasId = ref.startsWith("atlas:") ? ref.slice("atlas:".length) : ref;
+    const atlas = await this.db.getAtlasAssetById(atlasId);
+    if (!atlas) {
+      throw new Error(`Referenced atlas item not found: ${ref}`);
+    }
+
+    const storageKey = atlas.storageFullKey ?? atlas.storageThumbKey;
+    if (storageKey) {
+      const obj = await this.storage.getObject(storageKey);
+      if (obj) {
+        const bytes = await readStreamToBytes(obj.body);
+        return { bytes, mimeType: obj.contentType, label: atlas.title };
+      }
+    }
+
+    const remoteUrl = atlas.remoteFullUrl ?? atlas.remoteThumbUrl;
+    if (remoteUrl && (this.ctx.env.atlasDevRemoteFallback || this.ctx.env.appEnv !== "production")) {
+      const res = await ssrfSafeFetch(
+        remoteUrl,
+        {},
+        {
+          extraAllowedHosts: this.getAllowedExtraHosts(),
+          isDevelopment: this.ctx.env.appEnv === "development",
+          maxBytes: 25 * 1024 * 1024,
+        }
+      );
+      if (!res.ok) {
+        throw new Error(`Failed to fetch remote atlas reference (${res.status})`);
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      const meta = parseImageMetadata(bytes);
+      return { bytes, mimeType: meta.mimeType, label: atlas.title };
+    }
+
+    throw new Error(
+      `Atlas item ${atlas.externalCode} is not mirrored to private storage yet. Run 'npm run atlas:mirror' or upload a custom reference.`
+    );
+  }
+
+  async createImageJob(
+    input: CreateImageJobInput
+  ): Promise<{ job: GenerationJobRecord; items: GenerationJobItemRecord[]; deduplicated: boolean }> {
+    if (input.idempotencyKey) {
+      const existing = await this.db.getJobByIdempotencyKey(
+        input.userId,
+        input.idempotencyKey
+      );
+      if (existing) {
+        return { ...existing, deduplicated: true };
+      }
+    }
+
+    const activeImageJobs = await this.db.countActiveJobs(input.userId, [
+      "image",
+      "image_series",
+    ]);
+    if (activeImageJobs >= this.ctx.env.maxConcurrentImageJobs) {
+      throw new Error(
+        `Concurrent image job limit reached (${activeImageJobs}/${this.ctx.env.maxConcurrentImageJobs}). Please wait for running jobs to finish.`
+      );
+    }
+
+    const capValidation = validateImageJobCapabilities({
+      model: input.model,
+      aspectRatio: input.aspectRatio,
+      resolution: input.resolution,
+      outputCount: input.outputCount,
+      referenceImageCount: input.references.length,
+      maxImageCountLimit: this.ctx.env.maxImageCount,
+    });
+    if (!capValidation.ok) {
+      throw new Error(capValidation.errors.join("; "));
+    }
+
+    const jobId = crypto.randomUUID();
+    const estimatedCostUsd = estimateImageJobCostUsd(
+      input.model,
+      input.resolution,
+      input.outputCount
+    );
+
+    const items: Array<Omit<GenerationJobItemRecord, "createdAt" | "updatedAt">> =
+      Array.from({ length: input.outputCount }, (_, idx) => ({
+        id: crypto.randomUUID(),
+        jobId,
+        userId: input.userId,
+        itemIndex: idx,
+        providerTaskId: null,
+        status: "queued",
+        outputAssetId: null,
+        mimeType: null,
+        actualWidth: null,
+        actualHeight: null,
+        durationSeconds: null,
+        providerResultUrl: null,
+        errorMessage: null,
+      }));
+
+    const created = await this.db.createJob(
+      {
+        id: jobId,
+        userId: input.userId,
+        jobType: input.jobType,
+        provider: this.imageProvider.name,
+        model: input.model,
+        idempotencyKey: input.idempotencyKey ?? null,
+        structuredPrompt: input.structuredPrompt,
+        promptText: input.promptText,
+        negativePrompt: input.negativePrompt ?? "",
+        referenceAssets: input.references as unknown as Array<Record<string, unknown>>,
+        options: {
+          ...(input.options ?? {}),
+          ...(input.seriesPrompts ? { seriesPrompts: input.seriesPrompts } : {}),
+        },
+        aspectRatio: input.aspectRatio,
+        requestedResolution: input.resolution,
+        actualResolution: null,
+        outputCount: input.outputCount,
+        status: "queued",
+        progressPct: 5,
+        providerTaskIds: [],
+        estimatedCostUsd,
+        actualCostUsd: null,
+        errorCode: null,
+        errorMessage: null,
+        errorDetail: null,
+        retryCount: 0,
+        nextPollAt: null,
+      },
+      items
+    );
+
+    return { ...created, deduplicated: false };
+  }
+
+  async processImageJob(jobId: string): Promise<void> {
+    const claimed = await this.db.claimJobForProcessing(
+      jobId,
+      ["queued"],
+      "validating"
+    );
+    if (!claimed) return;
+
+    const record = await this.db.getJobById(jobId);
+    if (!record) return;
+    const { job, items } = record;
+
+    try {
+      const refPayloads: ImageReferencePayload[] = [];
+      for (const rawRef of job.referenceAssets) {
+        const refStr = String(rawRef.ref ?? "");
+        const role = String(rawRef.role ?? "reference");
+        const resolved = await this.resolveReferenceBytes(job.userId, refStr);
+        refPayloads.push({
+          mimeType: resolved.mimeType,
+          base64Data: bytesToBase64(resolved.bytes),
+          role,
+        });
+      }
+
+      await this.db.updateJob(jobId, {
+        status: "processing",
+        progressPct: 20,
+      });
+
+      const seriesPrompts = Array.isArray(job.options.seriesPrompts)
+        ? (job.options.seriesPrompts as Array<{ promptText: string }>)
+        : [];
+
+      const concurrency = Math.max(1, Math.min(3, this.ctx.env.maxConcurrentImageJobs));
+      let cursor = 0;
+      let completedCount = 0;
+      let failedCount = 0;
+      const interactionIds: string[] = [];
+      const resolutionStrings: string[] = [];
+
+      const runWorker = async () => {
+        while (cursor < items.length) {
+          const item = items[cursor];
+          cursor += 1;
+
+          // Check cancellation before each item
+          const fresh = await this.db.getJobById(jobId);
+          if (!fresh || fresh.job.status === "cancelled") {
+            await this.db.updateJobItem(item.id, { status: "cancelled" });
+            return;
+          }
+
+          await this.db.updateJobItem(item.id, { status: "processing" });
+          const itemPrompt =
+            seriesPrompts[item.itemIndex]?.promptText || job.promptText;
+
+          let lastErr: Error | null = null;
+          let success = false;
+          for (let attempt = 0; attempt <= this.ctx.env.jobMaxRetries; attempt += 1) {
+            try {
+              const result = await this.imageProvider.generateSingleImage({
+                model: job.model,
+                prompt: itemPrompt,
+                references: refPayloads,
+                aspectRatio: job.aspectRatio as ImageAspectRatio,
+                resolution: job.requestedResolution as ImageResolution,
+              });
+
+              const ext = result.mimeType === "image/jpeg" ? "jpg" : "png";
+              const assetId = crypto.randomUUID();
+              const storageKey = `generated/${job.userId}/images/${jobId}/${item.itemIndex + 1}.${ext}`;
+              await this.storage.putObject({
+                key: storageKey,
+                body: result.bytes,
+                contentType: result.mimeType,
+              });
+
+              await this.db.createUserAsset({
+                id: assetId,
+                userId: job.userId,
+                assetKind: "generated_image",
+                label: `${job.model} #${item.itemIndex + 1}`,
+                mimeType: result.mimeType,
+                storageKey,
+                width: result.width ?? null,
+                height: result.height ?? null,
+                sizeBytes: result.bytes.byteLength,
+                sha256: null,
+                metadata: {
+                  jobId,
+                  model: job.model,
+                  requestedResolution: job.requestedResolution,
+                  interactionId: result.interactionId ?? null,
+                },
+              });
+
+              await this.db.updateJobItem(item.id, {
+                status: "completed",
+                providerTaskId: result.interactionId ?? null,
+                outputAssetId: assetId,
+                mimeType: result.mimeType,
+                actualWidth: result.width ?? null,
+                actualHeight: result.height ?? null,
+              });
+
+              if (result.interactionId) interactionIds.push(result.interactionId);
+              if (result.width && result.height) {
+                resolutionStrings.push(`${result.width}x${result.height}`);
+              }
+              completedCount += 1;
+              success = true;
+              break;
+            } catch (err) {
+              lastErr = err instanceof Error ? err : new Error(String(err));
+              logEvent("warn", "job.image_item_retry", {
+                jobId,
+                itemIndex: item.itemIndex,
+                attempt,
+                error: lastErr.message,
+              });
+            }
+          }
+
+          if (!success) {
+            failedCount += 1;
+            await this.db.updateJobItem(item.id, {
+              status: "failed",
+              errorMessage: lastErr?.message ?? "Image generation failed",
+            });
+          }
+
+          const pct = Math.min(
+            95,
+            20 + Math.round(((completedCount + failedCount) / items.length) * 75)
+          );
+          await this.db.updateJob(jobId, { progressPct: pct });
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+
+      const latest = await this.db.getJobById(jobId);
+      if (latest?.job.status === "cancelled") return;
+
+      if (completedCount === 0) {
+        await this.db.updateJob(jobId, {
+          status: "failed",
+          progressPct: 100,
+          errorCode: "IMAGE_GENERATION_FAILED",
+          errorMessage:
+            latest?.items.find((i) => i.errorMessage)?.errorMessage ??
+            "All image generation requests failed.",
+          completedAt: new Date().toISOString(),
+        });
+      } else {
+        await this.db.updateJob(jobId, {
+          status: "completed",
+          progressPct: 100,
+          providerTaskIds: interactionIds,
+          actualResolution: resolutionStrings[0] ?? null,
+          actualCostUsd: estimateImageJobCostUsd(
+            job.model,
+            job.requestedResolution as ImageResolution,
+            completedCount
+          ),
+          errorMessage:
+            failedCount > 0
+              ? `${completedCount}/${items.length} images succeeded; ${failedCount} failed.`
+              : null,
+          completedAt: new Date().toISOString(),
+        });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Image job processing error";
+      logEvent("error", "job.image_failed", { jobId, error: message });
+      await this.db.updateJob(jobId, {
+        status: "failed",
+        progressPct: 100,
+        errorCode: "JOB_EXECUTION_ERROR",
+        errorMessage: message,
+        completedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  async createVideoJob(
+    input: CreateVideoJobInput
+  ): Promise<{ job: GenerationJobRecord; items: GenerationJobItemRecord[]; deduplicated: boolean; warnings: string[] }> {
+    if (input.idempotencyKey) {
+      const existing = await this.db.getJobByIdempotencyKey(
+        input.userId,
+        input.idempotencyKey
+      );
+      if (existing) {
+        return { ...existing, deduplicated: true, warnings: [] };
+      }
+    }
+
+    const activeVideoJobs = await this.db.countActiveJobs(input.userId, [
+      "video_i2v",
+      "video_t2v",
+    ]);
+    if (activeVideoJobs >= this.ctx.env.maxConcurrentVideoJobs) {
+      throw new Error(
+        `Concurrent video job limit reached (${activeVideoJobs}/${this.ctx.env.maxConcurrentVideoJobs}). Please wait for running video tasks.`
+      );
+    }
+
+    let firstFrameAspectRatio: string | null = null;
+    if (input.mode === "image2video") {
+      if (!input.firstFrameAssetId) {
+        throw new Error("First frame image is required for Image-to-Video mode.");
+      }
+      const frame = await this.db.getUserAssetById(input.firstFrameAssetId, input.userId);
+      if (!frame) {
+        throw new Error("Selected first frame asset not found.");
+      }
+      if (!["image/png", "image/jpeg", "image/webp"].includes(frame.mimeType)) {
+        throw new Error(`Unsupported first frame MIME type: ${frame.mimeType}`);
+      }
+      if (frame.width && frame.height) {
+        const { formatClosestAspectRatio } = await import("@/lib/media/image-metadata");
+        firstFrameAspectRatio = formatClosestAspectRatio(frame.width, frame.height) ?? null;
+      }
+    }
+
+    if (input.lastFrameAssetId) {
+      const tail = await this.db.getUserAssetById(input.lastFrameAssetId, input.userId);
+      if (!tail) {
+        throw new Error("Selected last frame asset not found.");
+      }
+    }
+
+    const capCheck = validateVideoJobCapabilities({
+      model: input.model,
+      mode: input.mode,
+      aspectRatio: input.aspectRatio,
+      resolution: input.resolution,
+      durationSeconds: input.durationSeconds,
+      outputCount: input.outputCount,
+      maxVideoCountLimit: this.ctx.env.maxVideoCount,
+      nativeAudio: input.nativeAudio,
+      multiShot: input.multiShot,
+      hasTailFrame: Boolean(input.lastFrameAssetId),
+      firstFrameAspectRatio,
+    });
+    if (!capCheck.ok) {
+      throw new Error(capCheck.errors.join("; "));
+    }
+
+    const jobId = crypto.randomUUID();
+    const estimatedCostUsd = estimateVideoJobCostUsd(
+      input.model,
+      input.resolution,
+      input.durationSeconds,
+      input.outputCount
+    );
+
+    const items: Array<Omit<GenerationJobItemRecord, "createdAt" | "updatedAt">> =
+      Array.from({ length: input.outputCount }, (_, idx) => ({
+        id: crypto.randomUUID(),
+        jobId,
+        userId: input.userId,
+        itemIndex: idx,
+        providerTaskId: null,
+        status: "queued",
+        outputAssetId: null,
+        mimeType: null,
+        actualWidth: null,
+        actualHeight: null,
+        durationSeconds: input.durationSeconds,
+        providerResultUrl: null,
+        errorMessage: null,
+      }));
+
+    const created = await this.db.createJob(
+      {
+        id: jobId,
+        userId: input.userId,
+        jobType: input.mode === "image2video" ? "video_i2v" : "video_t2v",
+        provider: this.videoProvider.name,
+        model: input.model,
+        idempotencyKey: input.idempotencyKey ?? null,
+        structuredPrompt: {
+          mode: input.mode,
+          aspectRatio: input.aspectRatio,
+          resolution: input.resolution,
+          durationSeconds: input.durationSeconds,
+          nativeAudio: Boolean(input.nativeAudio),
+          multiShot: Boolean(input.multiShot),
+          cameraControl: input.cameraControl ?? "",
+        },
+        promptText: input.prompt,
+        negativePrompt: input.negativePrompt ?? "",
+        referenceAssets: [
+          ...(input.firstFrameAssetId
+            ? [{ role: "first_frame", assetId: input.firstFrameAssetId }]
+            : []),
+          ...(input.lastFrameAssetId
+            ? [{ role: "last_frame", assetId: input.lastFrameAssetId }]
+            : []),
+        ],
+        options: {
+          mode: input.mode,
+          durationSeconds: input.durationSeconds,
+          firstFrameAssetId: input.firstFrameAssetId ?? null,
+          lastFrameAssetId: input.lastFrameAssetId ?? null,
+          nativeAudio: Boolean(input.nativeAudio),
+          multiShot: Boolean(input.multiShot),
+          cameraControl: input.cameraControl ?? undefined,
+          motionSpeed: input.motionSpeed ?? "normal",
+          qualityMode: input.qualityMode ?? (input.resolution === "720p" ? "std" : "pro"),
+          cfgScale: input.cfgScale ?? 0.5,
+          ...(input.options ?? {}),
+        },
+        aspectRatio: input.aspectRatio,
+        requestedResolution: input.resolution,
+        actualResolution: null,
+        outputCount: input.outputCount,
+        status: "queued",
+        progressPct: 5,
+        providerTaskIds: [],
+        estimatedCostUsd,
+        actualCostUsd: null,
+        errorCode: null,
+        errorMessage: null,
+        errorDetail: null,
+        retryCount: 0,
+        nextPollAt: new Date().toISOString(),
+      },
+      items
+    );
+
+    return { ...created, deduplicated: false, warnings: capCheck.warnings };
+  }
+
+  async submitVideoJob(jobId: string): Promise<void> {
+    const claimed = await this.db.claimJobForProcessing(
+      jobId,
+      ["queued"],
+      "validating"
+    );
+    if (!claimed) return;
+
+    const record = await this.db.getJobById(jobId);
+    if (!record) return;
+    const { job, items } = record;
+
+    try {
+      const mode: VideoMode =
+        job.jobType === "video_i2v" ? "image2video" : "text2video";
+      let firstFrameUrl: string | undefined;
+      let lastFrameUrl: string | undefined;
+
+      if (mode === "image2video") {
+        const firstId = String(job.options.firstFrameAssetId ?? "");
+        const firstAsset = await this.db.getUserAssetById(firstId, job.userId);
+        if (!firstAsset) {
+          throw new Error("First frame asset missing during validation.");
+        }
+        firstFrameUrl = await this.storage.getExternalProviderReadUrl(
+          firstAsset.storageKey,
+          1800
+        );
+      }
+
+      if (job.options.lastFrameAssetId) {
+        const lastId = String(job.options.lastFrameAssetId);
+        const lastAsset = await this.db.getUserAssetById(lastId, job.userId);
+        if (lastAsset) {
+          lastFrameUrl = await this.storage.getExternalProviderReadUrl(
+            lastAsset.storageKey,
+            1800
+          );
+        }
+      }
+
+      await this.db.updateJob(jobId, { status: "submitting", progressPct: 18 });
+
+      let callbackUrl: string | undefined;
+      if (
+        this.ctx.env.appUrl.startsWith("https://") &&
+        !this.ctx.env.appUrl.includes("localhost")
+      ) {
+        const hookToken = await signPayloadToken(
+          { jobId, exp: Math.floor(Date.now() / 1000) + 86400 },
+          this.ctx.env.klingWebhookSecret || this.ctx.env.authSecret
+        );
+        callbackUrl = `${this.ctx.env.appUrl}/api/webhooks/kling?token=${encodeURIComponent(hookToken)}`;
+      }
+
+      const taskIds: string[] = [];
+      let submitErrors = 0;
+      let lastErrorMessage = "";
+
+      for (const item of items) {
+        try {
+          const submitted = await this.videoProvider.submitVideoTask({
+            model: job.model,
+            mode,
+            prompt: job.promptText,
+            negativePrompt: job.negativePrompt || undefined,
+            firstFrameUrl,
+            lastFrameUrl,
+            aspectRatio: job.aspectRatio as VideoAspectRatio,
+            resolution: job.requestedResolution as VideoResolution,
+            durationSeconds: Number(
+              job.options.durationSeconds ?? item.durationSeconds ?? 5
+            ) as VideoDuration,
+            nativeAudio: Boolean(job.options.nativeAudio),
+            multiShot: Boolean(job.options.multiShot),
+            cameraControl: job.options.cameraControl
+              ? String(job.options.cameraControl)
+              : undefined,
+            qualityMode:
+              job.options.qualityMode === "std" ? "std" : "pro",
+            cfgScale:
+              typeof job.options.cfgScale === "number" ? job.options.cfgScale : 0.5,
+            callbackUrl,
+          });
+          taskIds.push(submitted.taskId);
+          await this.db.updateJobItem(item.id, {
+            providerTaskId: submitted.taskId,
+            status: "processing",
+          });
+        } catch (err) {
+          submitErrors += 1;
+          lastErrorMessage = err instanceof Error ? err.message : String(err);
+          await this.db.updateJobItem(item.id, {
+            status: "failed",
+            errorMessage: lastErrorMessage,
+          });
+        }
+      }
+
+      if (taskIds.length === 0) {
+        await this.db.updateJob(jobId, {
+          status: "failed",
+          progressPct: 100,
+          errorCode: "KLING_SUBMIT_FAILED",
+          errorMessage: lastErrorMessage || "Kling rejected video submission.",
+          completedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      await this.db.updateJob(jobId, {
+        status: "processing",
+        progressPct: 35,
+        providerTaskIds: taskIds,
+        nextPollAt: new Date(Date.now() + this.ctx.env.jobPollIntervalMs).toISOString(),
+        errorMessage:
+          submitErrors > 0 ? `${submitErrors} sub-task(s) failed to submit.` : null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Video job submission error";
+      logEvent("error", "job.video_submit_failed", { jobId, error: msg });
+      await this.db.updateJob(jobId, {
+        status: "failed",
+        progressPct: 100,
+        errorCode: "VIDEO_VALIDATION_OR_SUBMIT_ERROR",
+        errorMessage: msg,
+        completedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  async advanceVideoJobIfDue(jobId: string, forcePoll = false): Promise<void> {
+    const record = await this.db.getJobById(jobId);
+    if (!record) return;
+    const { job, items } = record;
+
+    if (job.status === "queued" && (job.jobType === "video_i2v" || job.jobType === "video_t2v")) {
+      await this.submitVideoJob(jobId);
+      return;
+    }
+
+    if (job.status !== "processing" && job.status !== "downloading") return;
+    if (!forcePoll && job.nextPollAt && Date.parse(job.nextPollAt) > Date.now()) {
+      return;
+    }
+
+    const mode: VideoMode =
+      job.jobType === "video_i2v" ? "image2video" : "text2video";
+
+    let completedItems = 0;
+    let activeItems = 0;
+
+    for (const item of items) {
+      if (item.status === "completed") {
+        completedItems += 1;
+        continue;
+      }
+      if (item.status === "failed" || item.status === "cancelled") {
+        continue;
+      }
+      if (!item.providerTaskId) {
+        continue;
+      }
+
+      try {
+        const res = await this.videoProvider.queryVideoTask(mode, item.providerTaskId);
+        if (res.status === "completed" && res.videoUrl) {
+          await this.db.updateJob(jobId, { status: "downloading", progressPct: 80 });
+          await this.downloadAndStoreVideoItem(job, item, res.videoUrl, res.durationSeconds);
+          completedItems += 1;
+        } else if (res.status === "failed") {
+          await this.db.updateJobItem(item.id, {
+            status: "failed",
+            errorMessage: res.errorMessage ?? "Kling task failed",
+          });
+        } else {
+          activeItems += 1;
+        }
+      } catch (err) {
+        logEvent("warn", "job.video_poll_error", {
+          jobId,
+          itemId: item.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        activeItems += 1;
+      }
+    }
+
+    if (activeItems > 0) {
+      await this.db.updateJob(jobId, {
+        status: "processing",
+        progressPct: Math.min(75, 35 + Math.round((completedItems / items.length) * 40)),
+        nextPollAt: new Date(Date.now() + this.ctx.env.jobPollIntervalMs).toISOString(),
+      });
+      return;
+    }
+
+    if (completedItems === 0) {
+      const fresh = await this.db.getJobById(jobId);
+      await this.db.updateJob(jobId, {
+        status: "failed",
+        progressPct: 100,
+        errorCode: "KLING_RENDER_FAILED",
+        errorMessage:
+          fresh?.items.find((i) => i.errorMessage)?.errorMessage ??
+          "All Kling video tasks failed.",
+        nextPollAt: null,
+        completedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const cap = getVideoModelCapability(job.model);
+    const dur = Number(job.options.durationSeconds ?? 5);
+    await this.db.updateJob(jobId, {
+      status: "completed",
+      progressPct: 100,
+      actualResolution: job.requestedResolution,
+      actualCostUsd: estimateVideoJobCostUsd(
+        cap.id,
+        job.requestedResolution as VideoResolution,
+        dur,
+        completedItems
+      ),
+      nextPollAt: null,
+      completedAt: new Date().toISOString(),
+    });
+  }
+
+  private async downloadAndStoreVideoItem(
+    job: GenerationJobRecord,
+    item: GenerationJobItemRecord,
+    videoUrl: string,
+    durationSeconds?: number
+  ): Promise<void> {
+    await this.db.updateJobItem(item.id, {
+      status: "downloading",
+      providerResultUrl: videoUrl,
+    });
+
+    const res = await ssrfSafeFetch(
+      videoUrl,
+      {},
+      {
+        extraAllowedHosts: this.getAllowedExtraHosts(),
+        isDevelopment: this.ctx.env.appEnv === "development",
+        allowHttpInDev: true,
+        maxBytes: 250 * 1024 * 1024,
+        timeoutMs: 120_000,
+      }
+    );
+    if (!res.ok) {
+      throw new Error(`Failed to download Kling video (${res.status})`);
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    let mimeType = "video/mp4";
+    try {
+      mimeType = parseVideoMagicBytes(bytes).mimeType;
+    } catch {
+      // fallback if header variant differs
+      const headerCt = res.headers.get("content-type");
+      if (headerCt?.includes("webm")) mimeType = "video/webm";
+    }
+
+    const ext = mimeType === "video/webm" ? "webm" : "mp4";
+    const assetId = crypto.randomUUID();
+    const storageKey = `generated/${job.userId}/videos/${job.id}/${item.itemIndex + 1}.${ext}`;
+
+    await this.storage.putObject({
+      key: storageKey,
+      body: bytes,
+      contentType: mimeType,
+    });
+
+    await this.db.createUserAsset({
+      id: assetId,
+      userId: job.userId,
+      assetKind: "generated_video",
+      label: `${job.model} Video #${item.itemIndex + 1}`,
+      mimeType,
+      storageKey,
+      width: null,
+      height: null,
+      sizeBytes: bytes.byteLength,
+      sha256: null,
+      metadata: {
+        jobId: job.id,
+        model: job.model,
+        aspectRatio: job.aspectRatio,
+        resolution: job.requestedResolution,
+        durationSeconds: durationSeconds ?? item.durationSeconds ?? 5,
+      },
+    });
+
+    await this.db.updateJobItem(item.id, {
+      status: "completed",
+      outputAssetId: assetId,
+      mimeType,
+      durationSeconds: durationSeconds ?? item.durationSeconds ?? 5,
+      providerResultUrl: videoUrl,
+    });
+  }
+
+  async handleKlingWebhook(payload: unknown): Promise<{ handled: boolean; jobId?: string }> {
+    const parsed = this.videoProvider.parseWebhookPayload(payload);
+    if (!parsed) return { handled: false };
+    const found = await this.db.getJobByProviderTaskId(parsed.taskId);
+    if (!found) return { handled: false };
+
+    const { job, items } = found;
+    const item = items.find((i) => i.providerTaskId === parsed.taskId);
+    if (!item || item.status === "completed" || item.status === "cancelled") {
+      return { handled: true, jobId: job.id };
+    }
+
+    if (parsed.status === "completed" && parsed.videoUrl) {
+      await this.downloadAndStoreVideoItem(job, item, parsed.videoUrl, parsed.durationSeconds);
+      await this.advanceVideoJobIfDue(job.id, true);
+    } else if (parsed.status === "failed") {
+      await this.db.updateJobItem(item.id, {
+        status: "failed",
+        errorMessage: parsed.errorMessage ?? "Kling webhook reported failure",
+      });
+      await this.advanceVideoJobIfDue(job.id, true);
+    }
+
+    return { handled: true, jobId: job.id };
+  }
+
+  async cancelJob(jobId: string, userId: string): Promise<boolean> {
+    const found = await this.db.getJobById(jobId, userId);
+    if (!found) return false;
+    if (["completed", "failed", "cancelled"].includes(found.job.status)) {
+      return false;
+    }
+    await this.db.updateJob(jobId, {
+      status: "cancelled",
+      nextPollAt: null,
+      completedAt: new Date().toISOString(),
+    });
+    for (const item of found.items) {
+      if (!["completed", "failed", "cancelled"].includes(item.status)) {
+        await this.db.updateJobItem(item.id, { status: "cancelled" });
+      }
+    }
+    return true;
+  }
+
+  async tickDueJobs(): Promise<{ processed: number }> {
+    const due = await this.db.listDuePollingJobs(new Date().toISOString(), 10);
+    let processed = 0;
+    for (const job of due) {
+      if (job.jobType === "image" || job.jobType === "image_series") {
+        if (job.status === "queued") {
+          await this.processImageJob(job.id);
+          processed += 1;
+        }
+      } else {
+        await this.advanceVideoJobIfDue(job.id, true);
+        processed += 1;
+      }
+    }
+    return { processed };
+  }
+}

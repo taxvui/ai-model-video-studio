@@ -1,0 +1,13 @@
+[build]
+  command = "npm run build"
+  publish = ".next"
+
+[functions]
+  node_bundler = "esbuild"
+  included_files = ["migrations/**"]
+
+# Modern Next.js SSR adapter is auto-managed by Netlify.
+# Do NOT add a SPA catch-all redirect (/* /index.html 200), which breaks SSR & API routes.
+
+[functions."api-jobs-tick"]
+  schedule = "* * * * *"

@@ -1,0 +1,1142 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  CheckCircle2,
+  Download,
+  Lightbulb,
+  Loader2,
+  Lock,
+  Sparkles,
+  Upload,
+  Video,
+  Wand2,
+} from "lucide-react";
+import { StudioShell } from "@/components/layout/StudioShell";
+import { useStudio } from "@/components/providers/StudioProvider";
+import { AspectRatioSelector } from "@/components/studio/AspectRatioSelector";
+import { BatchConfirmDialog } from "@/components/studio/BatchConfirmDialog";
+import {
+  estimateImageJobCostUsd,
+  getImageModelCapability,
+  IMAGE_MODEL_CAPABILITIES,
+  type ImageAspectRatio,
+  type ImageResolution,
+} from "@/lib/capabilities/matrix";
+import { composeStructuredImagePrompt } from "@/lib/prompt/composer";
+
+interface JobPollItem {
+  id: string;
+  itemIndex: number;
+  status: string;
+  outputAssetId: string | null;
+  mimeType: string | null;
+  actualWidth: number | null;
+  actualHeight: number | null;
+  signedUrl: string | null;
+  errorMessage: string | null;
+}
+
+interface JobPollRecord {
+  id: string;
+  status: string;
+  progressPct: number;
+  model: string;
+  aspectRatio: string;
+  requestedResolution: string;
+  actualResolution: string | null;
+  errorMessage: string | null;
+}
+
+export default function ImageStudioPage() {
+  const router = useRouter();
+  const { locale, user, t, draft, updateDraft, pushToast } = useStudio();
+
+  const [activeStep, setActiveStep] = useState(0);
+  const [characters, setCharacters] = useState<
+    Array<{ id: string; characterCode: string; name: string; primaryFaceRef: string; identityDescription: string; hairStyle: string; hairColor: string }>
+  >([]);
+  const [products, setProducts] = useState<
+    Array<{
+      id: string;
+      name: string;
+      description: string;
+      exactColors: string;
+      exactMaterials: string;
+      preservePackaging: boolean;
+      preserveLogoText: boolean;
+      referenceAssetIds: string[];
+      previewUrl: string | null;
+    }>
+  >([]);
+
+  // Step 5 & 6 parameters
+  const [model, setModel] = useState("gemini-3-pro-image");
+  const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>("9:16");
+  const [resolution, setResolution] = useState<ImageResolution>("2K");
+  const [outputCount, setOutputCount] = useState<number>(1);
+  const [seriesMode, setSeriesMode] = useState(false);
+
+  const [scene, setScene] = useState(
+    "Modern sunlit architectural studio with warm limestone textures"
+  );
+  const [background, setBackground] = useState("Soft minimalist architectural backdrop");
+  const [style, setStyle] = useState<
+    "studio" | "editorial" | "lifestyle" | "commercial" | "cinematic"
+  >("commercial");
+  const [realismLevel, setRealismLevel] = useState<
+    "photorealistic" | "hyperreal" | "editorial_film"
+  >("photorealistic");
+  const [lighting, setLighting] = useState("Soft diffused commercial key light + subtle rim light");
+  const [cameraAngle, setCameraAngle] = useState("eye-level medium three-quarter shot");
+  const [lens, setLens] = useState("85mm f/2.0 portrait prime");
+  const [depthOfField, setDepthOfField] = useState("shallow natural optical bokeh");
+  const [negativePrompt, setNegativePrompt] = useState(
+    "extra fingers, deformed hands, distorted product label, watermarks, plastic skin"
+  );
+  const [autoVariations, setAutoVariations] = useState(false);
+  const [outfitDescription, setOutfitDescription] = useState("");
+  const [poseDescription, setPoseDescription] = useState("");
+
+  const [manualOverride, setManualOverride] = useState("");
+  const [useManualPrompt, setUseManualPrompt] = useState(false);
+  const [showBatchConfirm, setShowBatchConfirm] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [activeJob, setActiveJob] = useState<{
+    job: JobPollRecord;
+    items: JobPollItem[];
+  } | null>(null);
+
+  const cap = getImageModelCapability(model);
+
+  useEffect(() => {
+    if (!cap.supportedResolutions.includes(resolution)) {
+      setResolution("2K");
+    }
+  }, [cap, resolution]);
+
+  useEffect(() => {
+    if (!user) return;
+    Promise.all([
+      fetch("/api/characters").then((r) => (r.ok ? r.json() : { items: [] })),
+      fetch("/api/products").then((r) => (r.ok ? r.json() : { items: [] })),
+    ]).then(([cData, pData]) => {
+      setCharacters(cData.items ?? []);
+      setProducts(pData.items ?? []);
+    });
+  }, [user]);
+
+  const composedPreview = useMemo(() => {
+    const selectedChar = characters.find((c) => c.id === draft.characterProfileId);
+    return composeStructuredImagePrompt({
+      model,
+      character:
+        draft.faceRef || selectedChar
+          ? {
+              profileId: selectedChar?.id,
+              characterCode: selectedChar?.characterCode,
+              referenceImage: draft.faceRef?.ref || selectedChar?.primaryFaceRef,
+              identityDescription: selectedChar?.identityDescription,
+              hair: selectedChar
+                ? `${selectedChar.hairStyle} ${selectedChar.hairColor}`.trim()
+                : undefined,
+              identityLock: draft.identityLock,
+            }
+          : undefined,
+      outfit: {
+        referenceImages: draft.outfitRefs.map((o) => o.ref),
+        accessories: draft.accessoryRefs.map((a) => a.ref),
+        description: outfitDescription,
+        outfitLock: draft.outfitLock,
+      },
+      pose: {
+        referenceImages: draft.poseRefs.map((p) => p.ref),
+        description: poseDescription,
+        cameraAngle: `${draft.poseAngle} / ${cameraAngle}`,
+      },
+      product:
+        draft.productName || draft.productRef
+          ? {
+              productId: draft.productId,
+              referenceImages: draft.productRef ? [draft.productRef.ref] : [],
+              name: draft.productName,
+              description: draft.productDescription,
+              exactColors: draft.productColors,
+              exactMaterials: draft.productMaterials,
+              preservePackaging: draft.preservePackaging,
+              preserveLogoText: draft.preserveLogoText,
+            }
+          : undefined,
+      scene,
+      background,
+      style,
+      realismLevel,
+      lighting,
+      cameraAngle,
+      lens,
+      depthOfField,
+      aspectRatio,
+      resolution,
+      negativePrompt,
+      autoVariations,
+      manualPromptOverride: useManualPrompt ? manualOverride : undefined,
+    });
+  }, [
+    model,
+    characters,
+    draft,
+    outfitDescription,
+    poseDescription,
+    cameraAngle,
+    scene,
+    background,
+    style,
+    realismLevel,
+    lighting,
+    lens,
+    depthOfField,
+    aspectRatio,
+    resolution,
+    negativePrompt,
+    autoVariations,
+    useManualPrompt,
+    manualOverride,
+  ]);
+
+  const pollJob = useCallback(async (jobId: string) => {
+    const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    setActiveJob(data);
+    return data.job?.status as string | undefined;
+  }, []);
+
+  useEffect(() => {
+    if (!activeJob) return;
+    if (["completed", "failed", "cancelled"].includes(activeJob.job.status)) return;
+    const timer = setInterval(() => {
+      void pollJob(activeJob.job.id);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [activeJob, pollJob]);
+
+  async function handleQuickUpload(
+    kind: "face" | "outfit" | "pose" | "product",
+    e: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("kind", kind);
+    fd.append("label", file.name);
+    const res = await fetch("/api/uploads", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) {
+      pushToast({ kind: "error", title: data.error || "Upload failed" });
+      return;
+    }
+    const chip = {
+      ref: `asset:${data.asset.id}`,
+      label: data.asset.label,
+      thumbUrl: data.asset.signedUrl,
+    };
+    if (kind === "face") updateDraft({ faceRef: chip });
+    if (kind === "outfit") updateDraft({ outfitRefs: [...draft.outfitRefs, chip] });
+    if (kind === "pose") updateDraft({ poseRefs: [...draft.poseRefs, chip] });
+    if (kind === "product") {
+      updateDraft({
+        productRef: chip,
+        productName: draft.productName || file.name,
+      });
+    }
+    pushToast({ kind: "success", title: data.asset.label });
+    e.target.value = "";
+  }
+
+  async function submitImageGeneration() {
+    setSubmitting(true);
+    try {
+      const effectiveCount = seriesMode
+        ? Math.max(4, Math.min(10, Math.max(outputCount, draft.poseRefs.length || 4)))
+        : outputCount;
+
+      const seriesVariants = seriesMode
+        ? Array.from({ length: effectiveCount }, (_, i) => ({
+            poseRef: draft.poseRefs[i % Math.max(1, draft.poseRefs.length)]?.ref,
+            cameraAngle:
+              i % 3 === 0
+                ? "eye-level medium shot"
+                : i % 3 === 1
+                  ? "three-quarter editorial angle"
+                  : "slight low-angle full look",
+          }))
+        : undefined;
+
+      const res = await fetch("/api/jobs/image", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jobType: seriesMode ? "image_series" : "image",
+          model,
+          outputCount: effectiveCount,
+          character:
+            draft.faceRef || draft.characterProfileId
+              ? {
+                  profileId: draft.characterProfileId,
+                  referenceImage: draft.faceRef?.ref,
+                  identityLock: draft.identityLock,
+                }
+              : undefined,
+          outfit: {
+            referenceImages: draft.outfitRefs.map((o) => o.ref),
+            accessories: draft.accessoryRefs.map((a) => a.ref),
+            description: outfitDescription,
+            outfitLock: draft.outfitLock,
+          },
+          pose: {
+            referenceImages: draft.poseRefs.map((p) => p.ref),
+            description: poseDescription,
+            cameraAngle: `${draft.poseAngle} / ${cameraAngle}`,
+          },
+          product:
+            draft.productName || draft.productRef
+              ? {
+                  productId: draft.productId,
+                  referenceImages: draft.productRef ? [draft.productRef.ref] : [],
+                  name: draft.productName,
+                  description: draft.productDescription,
+                  exactColors: draft.productColors,
+                  exactMaterials: draft.productMaterials,
+                  preservePackaging: draft.preservePackaging,
+                  preserveLogoText: draft.preserveLogoText,
+                }
+              : undefined,
+          scene,
+          background,
+          style,
+          realismLevel,
+          lighting,
+          cameraAngle,
+          lens,
+          depthOfField,
+          aspectRatio,
+          resolution,
+          negativePrompt,
+          autoVariations,
+          manualPromptOverride: useManualPrompt ? manualOverride : undefined,
+          seriesVariants,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Image generation request failed");
+      }
+      setActiveJob({ job: data.job, items: data.items ?? [] });
+      pushToast({
+        kind: "success",
+        title:
+          locale === "vi"
+            ? "Đã khởi tạo tác vụ Gemini"
+            : "Gemini image job queued",
+        description: `${data.job.model} · ${data.job.outputCount} image(s)`,
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Không thể tạo ảnh" : "Generation failed",
+        description: err instanceof Error ? err.message : "Error",
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleRunClick() {
+    if (outputCount >= 4 || seriesMode) {
+      setShowBatchConfirm(true);
+      return;
+    }
+    void submitImageGeneration();
+  }
+
+  const rightPreview = (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-bold">{t.common.preview}</h3>
+        {activeJob && (
+          <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-300">
+            {activeJob.job.status} ({activeJob.job.progressPct}%)
+          </span>
+        )}
+      </div>
+
+      {!activeJob ? (
+        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-6 text-center text-xs text-[var(--text-secondary)]">
+          <Sparkles className="mx-auto mb-2 h-6 w-6 text-indigo-400" />
+          {locale === "vi"
+            ? "Kết quả ảnh Gemini và độ phân giải pixel thực tế sẽ hiển thị tại đây."
+            : "Generated Gemini images and actual pixel dimensions will appear here."}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {activeJob.job.errorMessage && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              {activeJob.job.errorMessage}
+            </div>
+          )}
+
+          {activeJob.items.map((item) => (
+            <div
+              key={item.id}
+              className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2"
+            >
+              {item.signedUrl ? (
+                <img
+                  src={item.signedUrl}
+                  alt={`Result ${item.itemIndex + 1}`}
+                  className="w-full rounded-lg object-cover"
+                />
+              ) : (
+                <div className="flex h-40 items-center justify-center text-xs text-[var(--text-secondary)]">
+                  {item.status === "failed" ? (
+                    <span className="px-3 text-center text-rose-300">
+                      {item.errorMessage || "Failed"}
+                    </span>
+                  ) : (
+                    <Loader2 className="h-5 w-5 animate-spin text-indigo-400" />
+                  )}
+                </div>
+              )}
+
+              <div className="mt-2 space-y-1.5 px-1 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">#{item.itemIndex + 1}</span>
+                  <span className="text-[var(--text-secondary)]">
+                    {item.actualWidth && item.actualHeight
+                      ? `${item.actualWidth}×${item.actualHeight}px`
+                      : item.status}
+                  </span>
+                </div>
+
+                {item.signedUrl && item.outputAssetId && (
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateDraft({
+                          videoFirstFrameAssetId: item.outputAssetId!,
+                          videoFirstFrameUrl: item.signedUrl,
+                          videoAspectRatio: activeJob.job.aspectRatio,
+                        });
+                        router.push("/studio/video");
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-indigo-600 px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-500"
+                    >
+                      <Video className="h-3 w-3" />
+                      {locale === "vi" ? "Tạo video" : "To Video"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateDraft({
+                          videoFirstFrameAssetId: item.outputAssetId!,
+                          videoFirstFrameUrl: item.signedUrl,
+                        });
+                        router.push("/studio/ideas");
+                      }}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1.5 text-[11px] font-semibold hover:bg-[var(--bg-surface)]"
+                    >
+                      <Lightbulb className="h-3 w-3 text-amber-400" />
+                      {locale === "vi" ? "Ý tưởng" : "Ideas"}
+                    </button>
+                    <a
+                      href={`${item.signedUrl}&download=1`}
+                      className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] hover:bg-[var(--bg-surface)]"
+                    >
+                      <Download className="h-3 w-3" />
+                      {t.common.download}
+                    </a>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <StudioShell rightPanel={rightPreview}>
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold">{t.imageWizard.title}</h1>
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">
+            {t.imageWizard.subtitle}
+          </p>
+        </div>
+
+        {/* 6-Step Progress Bar */}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {t.imageWizard.steps.map((label, idx) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => setActiveStep(idx)}
+              className={`rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
+                activeStep === idx
+                  ? "border-indigo-500 bg-indigo-500/15 text-indigo-300"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Step 1: Character / Face */}
+        {activeStep === 0 && (
+          <div className="studio-card space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold">{t.imageWizard.steps[0]}</h2>
+              <div className="flex gap-2">
+                <Link
+                  href="/library/faces"
+                  className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--bg-elevated)]"
+                >
+                  {t.nav.facesLibrary}
+                </Link>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
+                  <Upload className="h-3.5 w-3.5" />
+                  {t.common.upload}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => handleQuickUpload("face", e)}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="grid gap-4 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Chọn Character Profile đã lưu" : "Saved Character Profile"}
+                </label>
+                <select
+                  value={draft.characterProfileId ?? ""}
+                  onChange={(e) => {
+                    const id = e.target.value || undefined;
+                    const found = characters.find((c) => c.id === id);
+                    updateDraft({
+                      characterProfileId: id,
+                      ...(found
+                        ? {
+                            faceRef: {
+                              ref: found.primaryFaceRef,
+                              label: `${found.name} (${found.characterCode})`,
+                            },
+                          }
+                        : {}),
+                    });
+                  }}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                >
+                  <option value="">
+                    {locale === "vi" ? "-- Chọn hồ sơ hoặc dùng ảnh mặt riêng --" : "-- Select profile or use face ref --"}
+                  </option>
+                  {characters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.characterCode} · {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-end">
+                <label className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={draft.identityLock}
+                    onChange={(e) => updateDraft({ identityLock: e.target.checked })}
+                  />
+                  <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                  {t.imageWizard.identityLock}
+                </label>
+              </div>
+            </div>
+
+            <p className="text-xs text-[var(--text-secondary)]">
+              {locale === "vi" ? "Khuôn mặt đang chọn:" : "Active face reference:"}{" "}
+              <strong className="text-[var(--text-primary)]">
+                {draft.faceRef?.label || (locale === "vi" ? "Chưa chọn" : "None")}
+              </strong>
+            </p>
+            <p className="text-[11px] text-amber-300">
+              {t.imageWizard.consistencyDisclaimer}
+            </p>
+          </div>
+        )}
+
+        {/* Step 2: Outfit */}
+        {activeStep === 1 && (
+          <div className="studio-card space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold">{t.imageWizard.steps[1]}</h2>
+              <div className="flex gap-2">
+                <Link
+                  href="/library/outfits"
+                  className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--bg-elevated)]"
+                >
+                  {t.nav.outfitsLibrary}
+                </Link>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
+                  <Upload className="h-3.5 w-3.5" />
+                  {t.common.upload}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => handleQuickUpload("outfit", e)}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <label className="flex w-fit items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold">
+              <input
+                type="checkbox"
+                checked={draft.outfitLock}
+                onChange={(e) => updateDraft({ outfitLock: e.target.checked })}
+              />
+              {t.imageWizard.outfitLock}
+            </label>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold">
+                {locale === "vi" ? "Mô tả chi tiết trang phục bổ sung" : "Additional Outfit Notes"}
+              </label>
+              <textarea
+                rows={3}
+                value={outfitDescription}
+                onChange={(e) => setOutfitDescription(e.target.value)}
+                placeholder={
+                  locale === "vi"
+                    ? "VD: Áo blazer linen màu kem, quần suông đồng bộ..."
+                    : "e.g., Tailored ivory linen blazer with matching trousers..."
+                }
+                className="studio-input w-full px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {draft.outfitRefs.map((o) => (
+                <span
+                  key={o.ref}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500/15 px-2.5 py-1 text-xs"
+                >
+                  {o.label}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDraft({
+                        outfitRefs: draft.outfitRefs.filter((x) => x.ref !== o.ref),
+                      })
+                    }
+                    className="text-rose-300"
+                  >
+                    ✕
+                  </button>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Step 3: Pose */}
+        {activeStep === 2 && (
+          <div className="studio-card space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold">{t.imageWizard.steps[2]}</h2>
+              <div className="flex gap-2">
+                <Link
+                  href="/library/poses"
+                  className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--bg-elevated)]"
+                >
+                  {t.nav.posesLibrary}
+                </Link>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
+                  <Upload className="h-3.5 w-3.5" />
+                  {t.common.upload}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => handleQuickUpload("pose", e)}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Góc nhìn tư thế" : "Pose View Angle"}
+                </label>
+                <select
+                  value={draft.poseAngle}
+                  onChange={(e) => updateDraft({ poseAngle: e.target.value })}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                >
+                  {["front", "high", "low", "side", "diagonal"].map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="flex items-center gap-2 self-end rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold">
+                <input
+                  type="checkbox"
+                  checked={seriesMode}
+                  onChange={(e) => {
+                    setSeriesMode(e.target.checked);
+                    if (e.target.checked && outputCount < 4) setOutputCount(4);
+                  }}
+                />
+                {t.imageWizard.seriesMode}
+              </label>
+            </div>
+
+            <textarea
+              rows={2}
+              value={poseDescription}
+              onChange={(e) => setPoseDescription(e.target.value)}
+              placeholder={
+                locale === "vi"
+                  ? "Mô tả thêm về dáng đứng, tay cầm sản phẩm, ánh mắt..."
+                  : "Optional posture & hand placement cues..."
+              }
+              className="studio-input w-full px-3 py-2 text-xs"
+            />
+          </div>
+        )}
+
+        {/* Step 4: Product */}
+        {activeStep === 3 && (
+          <div className="studio-card space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold">{t.imageWizard.steps[3]}</h2>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
+                <Upload className="h-3.5 w-3.5" />
+                {locale === "vi" ? "Tải ảnh sản phẩm" : "Upload Product"}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => handleQuickUpload("product", e)}
+                />
+              </label>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold">
+                {locale === "vi" ? "Chọn từ thư viện sản phẩm" : "Saved Products"}
+              </label>
+              <select
+                value={draft.productId ?? ""}
+                onChange={(e) => {
+                  const p = products.find((x) => x.id === e.target.value);
+                  if (!p) {
+                    updateDraft({
+                      productId: undefined,
+                      productRef: undefined,
+                      productName: "",
+                      productDescription: "",
+                    });
+                    return;
+                  }
+                  updateDraft({
+                    productId: p.id,
+                    productName: p.name,
+                    productDescription: p.description,
+                    productColors: p.exactColors,
+                    productMaterials: p.exactMaterials,
+                    preservePackaging: p.preservePackaging,
+                    preserveLogoText: p.preserveLogoText,
+                    productRef: p.referenceAssetIds[0]
+                      ? {
+                          ref: `asset:${p.referenceAssetIds[0]}`,
+                          label: p.name,
+                          thumbUrl: p.previewUrl,
+                        }
+                      : undefined,
+                  });
+                }}
+                className="studio-input w-full px-3 py-2 text-xs"
+              >
+                <option value="">
+                  {locale === "vi" ? "-- Không chọn sản phẩm --" : "-- No product --"}
+                </option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input
+                value={draft.productName ?? ""}
+                onChange={(e) => updateDraft({ productName: e.target.value })}
+                placeholder={locale === "vi" ? "Tên sản phẩm" : "Product name"}
+                className="studio-input px-3 py-2 text-xs"
+              />
+              <input
+                value={draft.productColors ?? ""}
+                onChange={(e) => updateDraft({ productColors: e.target.value })}
+                placeholder={locale === "vi" ? "Màu sắc/chất liệu cần giữ chính xác" : "Exact colors & materials"}
+                className="studio-input px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-4 text-xs">
+              <label className="flex items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={draft.preservePackaging}
+                  onChange={(e) => updateDraft({ preservePackaging: e.target.checked })}
+                />
+                {t.imageWizard.preservePackaging}
+              </label>
+              <label className="flex items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  checked={draft.preserveLogoText}
+                  onChange={(e) => updateDraft({ preserveLogoText: e.target.checked })}
+                />
+                {t.imageWizard.preserveLogoText}
+              </label>
+            </div>
+          </div>
+        )}
+
+        {/* Step 5: Scene & Photography */}
+        {activeStep === 4 && (
+          <div className="studio-card space-y-4 p-5">
+            <h2 className="text-base font-bold">{t.imageWizard.steps[4]}</h2>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Bối cảnh (Scene)" : "Scene"}
+                </label>
+                <input
+                  value={scene}
+                  onChange={(e) => setScene(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Background</label>
+                <input
+                  value={background}
+                  onChange={(e) => setBackground(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Phong cách" : "Style"}
+                </label>
+                <select
+                  value={style}
+                  onChange={(e) => setStyle(e.target.value as typeof style)}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                >
+                  {["studio", "editorial", "lifestyle", "commercial", "cinematic"].map(
+                    (s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    )
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Mức độ chân thực" : "Realism Level"}
+                </label>
+                <select
+                  value={realismLevel}
+                  onChange={(e) => setRealismLevel(e.target.value as typeof realismLevel)}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                >
+                  <option value="photorealistic">Photorealistic Commercial</option>
+                  <option value="hyperreal">Hyperreal Macro Detail</option>
+                  <option value="editorial_film">Editorial 35mm Film</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Ánh sáng" : "Lighting"}
+                </label>
+                <input
+                  value={lighting}
+                  onChange={(e) => setLighting(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Góc máy" : "Camera Angle"}
+                </label>
+                <input
+                  value={cameraAngle}
+                  onChange={(e) => setCameraAngle(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Ống kính" : "Lens"}
+                </label>
+                <input
+                  value={lens}
+                  onChange={(e) => setLens(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi" ? "Độ sâu trường ảnh" : "Depth of Field"}
+                </label>
+                <input
+                  value={depthOfField}
+                  onChange={(e) => setDepthOfField(e.target.value)}
+                  className="studio-input w-full px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Negative Prompt</label>
+              <input
+                value={negativePrompt}
+                onChange={(e) => setNegativePrompt(e.target.value)}
+                className="studio-input w-full px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Step 6: Specs, Aspect Ratio, Resolution, Prompt Composer */}
+        {activeStep === 5 && (
+          <div className="space-y-5">
+            <div className="studio-card space-y-4 p-5">
+              <h2 className="text-base font-bold">{t.imageWizard.steps[5]}</h2>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Gemini Model</label>
+                  <select
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    className="studio-input w-full px-3 py-2 text-xs"
+                  >
+                    {Object.values(IMAGE_MODEL_CAPABILITIES).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                    {locale === "vi" ? cap.notesVi : cap.notesEn}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">
+                    {locale === "vi" ? "Số lượng ảnh đầu ra" : "Output Image Count"}
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 2, 4, 6, 8, 10].map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => setOutputCount(cnt)}
+                        className={`rounded-lg px-3 py-1.5 text-xs font-bold ${
+                          outputCount === cnt
+                            ? "bg-indigo-600 text-white"
+                            : "border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                        }`}
+                      >
+                        {cnt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-2 block text-xs font-semibold">
+                  {locale === "vi" ? "Tỷ lệ khung hình" : "Aspect Ratio"}
+                </label>
+                <AspectRatioSelector
+                  value={aspectRatio}
+                  supported={cap.supportedAspectRatios}
+                  onChange={(r) => setAspectRatio(r)}
+                  locale={locale}
+                />
+              </div>
+
+              <div>
+                <label className="mb-2 block text-xs font-semibold">
+                  {locale === "vi" ? "Độ phân giải (theo năng lực API thực tế)" : "Resolution (Model-Supported)"}
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {(["Auto", "1K", "2K", "4K", "8K"] as const).map((resOpt) => {
+                    const supported = cap.supportedResolutions.includes(resOpt);
+                    return (
+                      <button
+                        key={resOpt}
+                        type="button"
+                        disabled={!supported}
+                        onClick={() => supported && setResolution(resOpt)}
+                        className={`rounded-xl border px-4 py-2 text-xs font-bold ${
+                          !supported
+                            ? "cursor-not-allowed border-[var(--border-subtle)] opacity-35"
+                            : resolution === resOpt
+                              ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                        }`}
+                      >
+                        {resOpt}
+                        {resOpt === "8K" && !supported ? " (Nano Banana 3 only)" : ""}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-semibold">
+                <input
+                  type="checkbox"
+                  checked={autoVariations}
+                  onChange={(e) => setAutoVariations(e.target.checked)}
+                />
+                {t.imageWizard.autoVariations}
+              </label>
+            </div>
+
+            {/* Prompt Composer Inspector */}
+            <div className="studio-card space-y-3 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-sm font-bold">
+                  <Wand2 className="h-4 w-4 text-indigo-400" />
+                  Prompt Composer
+                </h3>
+                <label className="flex items-center gap-1.5 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={useManualPrompt}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setUseManualPrompt(next);
+                      if (next && !manualOverride) {
+                        setManualOverride(composedPreview.finalPromptText);
+                      }
+                    }}
+                  />
+                  {t.imageWizard.manualPromptLabel}
+                </label>
+              </div>
+
+              {composedPreview.warnings.length > 0 && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-200">
+                  {composedPreview.warnings.join(" ")}
+                </div>
+              )}
+
+              <div>
+                <p className="mb-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                  {t.imageWizard.structuredJsonLabel}
+                </p>
+                <pre className="max-h-44 overflow-auto rounded-xl bg-black/40 p-3 font-mono text-[11px] text-sky-200">
+                  {JSON.stringify(composedPreview.structuredJson, null, 2)}
+                </pre>
+              </div>
+
+              <div>
+                <p className="mb-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                  Final Prompt ({composedPreview.orderedReferenceRefs.length} refs attached)
+                </p>
+                <textarea
+                  rows={6}
+                  readOnly={!useManualPrompt}
+                  value={useManualPrompt ? manualOverride : composedPreview.finalPromptText}
+                  onChange={(e) => setManualOverride(e.target.value)}
+                  className="studio-input w-full p-3 font-mono text-[11px]"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Navigation & Submit Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={activeStep === 0}
+              onClick={() => setActiveStep((s) => Math.max(0, s - 1))}
+              className="rounded-xl border border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold disabled:opacity-40"
+            >
+              {t.common.prev}
+            </button>
+            <button
+              type="button"
+              disabled={activeStep === 5}
+              onClick={() => setActiveStep((s) => Math.min(5, s + 1))}
+              className="rounded-xl border border-[var(--border-subtle)] px-4 py-2 text-xs font-semibold disabled:opacity-40"
+            >
+              {t.common.next}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={handleRunClick}
+            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:bg-indigo-500 disabled:opacity-50"
+          >
+            {submitting ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4" />
+            )}
+            {t.imageWizard.generateBtn} (~$
+            {estimateImageJobCostUsd(model, resolution, outputCount).toFixed(2)})
+          </button>
+        </div>
+      </div>
+
+      <BatchConfirmDialog
+        open={showBatchConfirm}
+        locale={locale}
+        taskLabel={`${model} · ${outputCount} images`}
+        count={outputCount}
+        estimatedCostUsd={estimateImageJobCostUsd(model, resolution, outputCount)}
+        onCancel={() => setShowBatchConfirm(false)}
+        onConfirm={() => {
+          setShowBatchConfirm(false);
+          void submitImageGeneration();
+        }}
+      />
+    </StudioShell>
+  );
+}

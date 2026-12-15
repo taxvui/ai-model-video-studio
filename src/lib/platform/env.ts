@@ -1,0 +1,383 @@
+import { z } from "zod";
+import { randomTokenHex } from "@/lib/security/crypto";
+
+export interface CloudflareWorkerBindings {
+  DB?: unknown;
+  STORAGE_BUCKET?: unknown;
+  [key: string]: unknown;
+}
+
+export interface StudioEnvConfig {
+  geminiApiKey?: string;
+  geminiImageModel: string;
+  geminiTextModel: string;
+  geminiApiBaseUrl?: string;
+
+  klingApiKey?: string;
+  klingAccessKey?: string;
+  klingSecretKey?: string;
+  klingApiBaseUrl: string;
+  klingVideoModel: string;
+  klingImageModel: string;
+  klingWebhookSecret?: string;
+
+  appUrl: string;
+  appEnv: "development" | "preview" | "production" | "test";
+
+  databaseUrl?: string;
+  storageProvider: "r2-binding" | "s3" | "vercel-blob" | "netlify-blobs" | "local-fs";
+  storageBucket?: string;
+  storageEndpoint?: string;
+  storageRegion: string;
+  storageAccessKeyId?: string;
+  storageSecretAccessKey?: string;
+  storagePublicBaseUrl?: string;
+  blobReadWriteToken?: string;
+  netlifySiteId?: string;
+  netlifyAuthToken?: string;
+
+  authSecret: string;
+  adminEmail: string;
+  adminInitialPassword?: string;
+  cronSecret?: string;
+
+  maxImageCount: number;
+  maxVideoCount: number;
+  maxConcurrentImageJobs: number;
+  maxConcurrentVideoJobs: number;
+  jobPollIntervalMs: number;
+  jobMaxRetries: number;
+  maxUploadSizeMb: number;
+  atlasDevRemoteFallback: boolean;
+}
+
+export interface RuntimeContext {
+  env: StudioEnvConfig;
+  bindings: CloudflareWorkerBindings;
+  runtime: "cloudflare-workers" | "node";
+}
+
+let devEphemeralAuthSecret: string | null = null;
+
+function toPositiveInt(raw: string | undefined, fallback: number, max?: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return max ? Math.min(parsed, max) : parsed;
+}
+
+function readVar(
+  bindings: CloudflareWorkerBindings,
+  key: string
+): string | undefined {
+  const fromBinding = bindings[key];
+  if (typeof fromBinding === "string" && fromBinding.trim().length > 0) {
+    return fromBinding.trim();
+  }
+  const fromProcess =
+    typeof process !== "undefined" && process.env ? process.env[key] : undefined;
+  if (typeof fromProcess === "string" && fromProcess.trim().length > 0) {
+    return fromProcess.trim();
+  }
+  return undefined;
+}
+
+async function resolveCloudflareBindings(): Promise<{
+  bindings: CloudflareWorkerBindings;
+  isWorkers: boolean;
+}> {
+  try {
+    const mod = (await import(
+      /* webpackIgnore: true */ "cloudflare:workers"
+    )) as { env?: CloudflareWorkerBindings };
+    if (mod && mod.env) {
+      return { bindings: mod.env, isWorkers: true };
+    }
+  } catch {
+    // Not running inside Cloudflare Workers runtime
+  }
+  return { bindings: {}, isWorkers: false };
+}
+
+const StorageProviderEnum = z.enum([
+  "r2-binding",
+  "s3",
+  "vercel-blob",
+  "netlify-blobs",
+  "local-fs",
+]);
+
+export async function getRuntimeContext(
+  overrides?: Partial<Record<string, string | undefined>>
+): Promise<RuntimeContext> {
+  if (typeof window !== "undefined") {
+    throw new Error("getRuntimeContext() must only be called on the server");
+  }
+
+  const { bindings, isWorkers } = await resolveCloudflareBindings();
+  const mergedBindings: CloudflareWorkerBindings = {
+    ...bindings,
+    ...(overrides ?? {}),
+  };
+
+  const rawAppEnv =
+    readVar(mergedBindings, "APP_ENV") ??
+    (readVar(mergedBindings, "NODE_ENV") === "production"
+      ? "production"
+      : readVar(mergedBindings, "NODE_ENV") === "test"
+        ? "test"
+        : "development");
+
+  const appEnv: StudioEnvConfig["appEnv"] =
+    rawAppEnv === "production" || rawAppEnv === "preview" || rawAppEnv === "test"
+      ? rawAppEnv
+      : "development";
+
+  let authSecret = readVar(mergedBindings, "AUTH_SECRET");
+  if (!authSecret) {
+    if (appEnv === "production") {
+      // Derive an explicit failure state rather than using a static string in production
+      throw new Error(
+        "AUTH_SECRET is required in production. Set a strong random secret in environment variables."
+      );
+    }
+    if (!devEphemeralAuthSecret) {
+      devEphemeralAuthSecret = randomTokenHex(32);
+    }
+    authSecret = devEphemeralAuthSecret;
+  }
+
+  const rawStorage = readVar(mergedBindings, "STORAGE_PROVIDER");
+  let storageProvider: StudioEnvConfig["storageProvider"] = "local-fs";
+  if (rawStorage && StorageProviderEnum.safeParse(rawStorage).success) {
+    storageProvider = rawStorage as StudioEnvConfig["storageProvider"];
+  } else if (mergedBindings.STORAGE_BUCKET) {
+    storageProvider = "r2-binding";
+  } else if (
+    readVar(mergedBindings, "STORAGE_BUCKET") &&
+    readVar(mergedBindings, "STORAGE_ACCESS_KEY_ID") &&
+    readVar(mergedBindings, "STORAGE_SECRET_ACCESS_KEY")
+  ) {
+    storageProvider = "s3";
+  } else if (readVar(mergedBindings, "BLOB_READ_WRITE_TOKEN")) {
+    storageProvider = "vercel-blob";
+  } else if (
+    readVar(mergedBindings, "NETLIFY_SITE_ID") &&
+    readVar(mergedBindings, "NETLIFY_AUTH_TOKEN")
+  ) {
+    storageProvider = "netlify-blobs";
+  }
+
+  const appUrl =
+    readVar(mergedBindings, "APP_URL") ??
+    (readVar(mergedBindings, "VERCEL_URL")
+      ? `https://${readVar(mergedBindings, "VERCEL_URL")}`
+      : readVar(mergedBindings, "URL") ?? "http://localhost:3000");
+
+  const env: StudioEnvConfig = {
+    geminiApiKey: readVar(mergedBindings, "GEMINI_API_KEY"),
+    geminiImageModel:
+      readVar(mergedBindings, "GEMINI_IMAGE_MODEL") ?? "gemini-3-pro-image",
+    geminiTextModel:
+      readVar(mergedBindings, "GEMINI_TEXT_MODEL") ?? "gemini-3.1-flash-lite",
+    geminiApiBaseUrl: readVar(mergedBindings, "GEMINI_API_BASE_URL"),
+
+    klingApiKey: readVar(mergedBindings, "KLING_API_KEY"),
+    klingAccessKey: readVar(mergedBindings, "KLING_ACCESS_KEY"),
+    klingSecretKey: readVar(mergedBindings, "KLING_SECRET_KEY"),
+    klingApiBaseUrl: (
+      readVar(mergedBindings, "KLING_API_BASE_URL") ??
+      "https://api-singapore.klingai.com"
+    ).replace(/\/+$/g, ""),
+    klingVideoModel: readVar(mergedBindings, "KLING_VIDEO_MODEL") ?? "kling-4.0",
+    klingImageModel: readVar(mergedBindings, "KLING_IMAGE_MODEL") ?? "kling-4.0",
+    klingWebhookSecret: readVar(mergedBindings, "KLING_WEBHOOK_SECRET"),
+
+    appUrl: appUrl.replace(/\/+$/g, ""),
+    appEnv,
+
+    databaseUrl: readVar(mergedBindings, "DATABASE_URL"),
+    storageProvider,
+    storageBucket: readVar(mergedBindings, "STORAGE_BUCKET"),
+    storageEndpoint: readVar(mergedBindings, "STORAGE_ENDPOINT"),
+    storageRegion: readVar(mergedBindings, "STORAGE_REGION") ?? "auto",
+    storageAccessKeyId: readVar(mergedBindings, "STORAGE_ACCESS_KEY_ID"),
+    storageSecretAccessKey: readVar(mergedBindings, "STORAGE_SECRET_ACCESS_KEY"),
+    storagePublicBaseUrl: readVar(mergedBindings, "STORAGE_PUBLIC_BASE_URL")?.replace(
+      /\/+$/g,
+      ""
+    ),
+    blobReadWriteToken: readVar(mergedBindings, "BLOB_READ_WRITE_TOKEN"),
+    netlifySiteId: readVar(mergedBindings, "NETLIFY_SITE_ID"),
+    netlifyAuthToken: readVar(mergedBindings, "NETLIFY_AUTH_TOKEN"),
+
+    authSecret,
+    adminEmail: readVar(mergedBindings, "ADMIN_EMAIL") ?? "admin@studio.local",
+    adminInitialPassword: readVar(mergedBindings, "ADMIN_INITIAL_PASSWORD"),
+    cronSecret: readVar(mergedBindings, "CRON_SECRET"),
+
+    maxImageCount: toPositiveInt(readVar(mergedBindings, "MAX_IMAGE_COUNT"), 10, 10),
+    maxVideoCount: toPositiveInt(readVar(mergedBindings, "MAX_VIDEO_COUNT"), 4, 4),
+    maxConcurrentImageJobs: toPositiveInt(
+      readVar(mergedBindings, "MAX_CONCURRENT_IMAGE_JOBS"),
+      3,
+      10
+    ),
+    maxConcurrentVideoJobs: toPositiveInt(
+      readVar(mergedBindings, "MAX_CONCURRENT_VIDEO_JOBS"),
+      2,
+      6
+    ),
+    jobPollIntervalMs: toPositiveInt(
+      readVar(mergedBindings, "JOB_POLL_INTERVAL_MS"),
+      10_000,
+      60_000
+    ),
+    jobMaxRetries: toPositiveInt(readVar(mergedBindings, "JOB_MAX_RETRIES"), 2, 5),
+    maxUploadSizeMb: toPositiveInt(
+      readVar(mergedBindings, "MAX_UPLOAD_SIZE_MB"),
+      20,
+      50
+    ),
+    atlasDevRemoteFallback:
+      (readVar(mergedBindings, "ATLAS_DEV_REMOTE_FALLBACK") ??
+        (appEnv === "development" ? "true" : "false")) === "true",
+  };
+
+  return {
+    env,
+    bindings: mergedBindings,
+    runtime: isWorkers ? "cloudflare-workers" : "node",
+  };
+}
+
+export interface SafeDiagnosticStatus {
+  runtime: "cloudflare-workers" | "node";
+  appEnv: StudioEnvConfig["appEnv"];
+  appUrl: string;
+  gemini: {
+    configured: boolean;
+    imageModel: string;
+    textModel: string;
+    customBaseUrlConfigured: boolean;
+  };
+  kling: {
+    configured: boolean;
+    authMode: "bearer" | "jwt_ak_sk" | "unconfigured";
+    baseUrl: string;
+    videoModel: string;
+    imageModel: string;
+    webhookSecretConfigured: boolean;
+  };
+  database: {
+    adapter: "d1" | "postgres" | "sqlite-local";
+    configured: boolean;
+  };
+  storage: {
+    adapter: StudioEnvConfig["storageProvider"];
+    configured: boolean;
+    publicBaseUrlConfigured: boolean;
+  };
+  security: {
+    authSecretConfigured: boolean;
+    adminEmail: string;
+    atlasDevRemoteFallback: boolean;
+  };
+  limits: {
+    maxImageCount: number;
+    maxVideoCount: number;
+    maxConcurrentImageJobs: number;
+    maxConcurrentVideoJobs: number;
+    jobPollIntervalMs: number;
+    jobMaxRetries: number;
+    maxUploadSizeMb: number;
+  };
+}
+
+export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStatus {
+  const { env, bindings, runtime } = ctx;
+  const hasKlingBearer = Boolean(env.klingApiKey && !env.klingApiKey.includes(":"));
+  const hasKlingPair = Boolean(
+    (env.klingAccessKey && env.klingSecretKey) ||
+      (env.klingApiKey && env.klingApiKey.includes(":"))
+  );
+
+  const dbAdapter: SafeDiagnosticStatus["database"]["adapter"] = bindings.DB
+    ? "d1"
+    : env.databaseUrl
+      ? "postgres"
+      : "sqlite-local";
+
+  const storageConfigured =
+    env.storageProvider === "r2-binding"
+      ? Boolean(bindings.STORAGE_BUCKET)
+      : env.storageProvider === "s3"
+        ? Boolean(
+            env.storageBucket && env.storageAccessKeyId && env.storageSecretAccessKey
+          )
+        : env.storageProvider === "vercel-blob"
+          ? Boolean(env.blobReadWriteToken)
+          : env.storageProvider === "netlify-blobs"
+            ? Boolean(env.netlifySiteId && env.netlifyAuthToken)
+            : runtime === "node";
+
+  return {
+    runtime,
+    appEnv: env.appEnv,
+    appUrl: env.appUrl,
+    gemini: {
+      configured: Boolean(env.geminiApiKey),
+      imageModel: env.geminiImageModel,
+      textModel: env.geminiTextModel,
+      customBaseUrlConfigured: Boolean(env.geminiApiBaseUrl),
+    },
+    kling: {
+      configured: hasKlingBearer || hasKlingPair,
+      authMode: hasKlingPair ? "jwt_ak_sk" : hasKlingBearer ? "bearer" : "unconfigured",
+      baseUrl: env.klingApiBaseUrl,
+      videoModel: env.klingVideoModel,
+      imageModel: env.klingImageModel,
+      webhookSecretConfigured: Boolean(env.klingWebhookSecret),
+    },
+    database: {
+      adapter: dbAdapter,
+      configured: true,
+    },
+    storage: {
+      adapter: env.storageProvider,
+      configured: storageConfigured,
+      publicBaseUrlConfigured: Boolean(env.storagePublicBaseUrl),
+    },
+    security: {
+      authSecretConfigured: Boolean(readVar(bindings, "AUTH_SECRET")),
+      adminEmail: env.adminEmail,
+      atlasDevRemoteFallback: env.atlasDevRemoteFallback,
+    },
+    limits: {
+      maxImageCount: env.maxImageCount,
+      maxVideoCount: env.maxVideoCount,
+      maxConcurrentImageJobs: env.maxConcurrentImageJobs,
+      maxConcurrentVideoJobs: env.maxConcurrentVideoJobs,
+      jobPollIntervalMs: env.jobPollIntervalMs,
+      jobMaxRetries: env.jobMaxRetries,
+      maxUploadSizeMb: env.maxUploadSizeMb,
+    },
+  };
+}
+
+export async function scheduleBackground(task: Promise<unknown>): Promise<void> {
+  try {
+    const mod = (await import(
+      /* webpackIgnore: true */ "cloudflare:workers"
+    )) as { waitUntil?: (p: Promise<unknown>) => void };
+    if (typeof mod.waitUntil === "function") {
+      mod.waitUntil(task);
+      return;
+    }
+  } catch {
+    // Ignore outside Cloudflare Workers
+  }
+  task.catch((err) => {
+    console.error("[background-task-error]", err instanceof Error ? err.message : String(err));
+  });
+}

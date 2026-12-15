@@ -1,0 +1,15 @@
+node_modules/
+.next/
+dist/
+out/
+.env
+.env.local
+.env.*.local
+.local-data/
+.local-storage/
+.wrangler/
+.cloudflare/
+.vinext/
+data/pose-atlas-cache/
+coverage/
+*.tsbuildinfo
