@@ -83,6 +83,16 @@ export async function createSqliteLocalProvider(
         );
         if (fs.existsSync(seedPath)) {
           db.exec(fs.readFileSync(seedPath, "utf8"));
+          const cdnFixPath = path.resolve(
+            process.cwd(),
+            "netlify",
+            "database",
+            "migrations",
+            "20261215000300_use_official_pose_atlas_cdn_urls.sql"
+          );
+          if (fs.existsSync(cdnFixPath)) {
+            db.exec(fs.readFileSync(cdnFixPath, "utf8"));
+          }
         }
       }
       initializedPaths.add(resolvedPath);

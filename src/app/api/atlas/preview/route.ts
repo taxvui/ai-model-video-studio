@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 import { apiError, withAuth } from "@/lib/api/http";
+import {
+  parseAtlasReference,
+  resolveAtlasHighResInput,
+  resolveAtlasThumbPreview,
+} from "@/lib/media/atlas-urls";
 import { ssrfSafeFetch } from "@/lib/security/ssrf";
 
 export async function GET(req: Request) {
@@ -8,17 +13,33 @@ export async function GET(req: Request) {
   const { ctx, db, storage } = authRes.value;
 
   const url = new URL(req.url);
-  const id = url.searchParams.get("id");
+  const rawId = url.searchParams.get("id");
   const variant = url.searchParams.get("variant") === "full" ? "full" : "thumb";
-  const angle = url.searchParams.get("angle");
+  const queryAngle = url.searchParams.get("angle");
 
-  if (!id) return apiError("Missing atlas asset id", 400);
+  if (!rawId) return apiError("Missing atlas asset id", 400);
 
-  const item = await db.getAtlasAssetById(id);
+  const parsedRef = parseAtlasReference(rawId);
+  const effectiveAngle = queryAngle || parsedRef.angle;
+
+  const item = await db.getAtlasAssetById(parsedRef.atlasId);
   if (!item) return apiError("Atlas item not found", 404);
 
-  const storageKey = variant === "full" ? item.storageFullKey : item.storageThumbKey;
-  if (storageKey && !angle) {
+  const resolved =
+    variant === "full"
+      ? resolveAtlasHighResInput(item, effectiveAngle)
+      : resolveAtlasThumbPreview(item, effectiveAngle);
+
+  const storageKey =
+    variant === "full"
+      ? "storageFullKey" in resolved
+        ? resolved.storageFullKey
+        : null
+      : "storageThumbKey" in resolved
+        ? resolved.storageThumbKey
+        : null;
+
+  if (storageKey) {
     const obj = await storage.getObject(storageKey);
     if (obj) {
       return new NextResponse(obj.body, {
@@ -38,13 +59,14 @@ export async function GET(req: Request) {
     );
   }
 
-  let targetUrl = variant === "full" ? item.remoteFullUrl : item.remoteThumbUrl;
-  if (angle && item.angles.length > 0) {
-    const matched = item.angles.find((a) => a.angle === angle);
-    if (matched) {
-      targetUrl = variant === "full" ? matched.full : matched.thumb;
-    }
-  }
+  const targetUrl =
+    variant === "full"
+      ? "remoteFullUrl" in resolved
+        ? resolved.remoteFullUrl
+        : null
+      : "remoteThumbUrl" in resolved
+        ? resolved.remoteThumbUrl
+        : null;
 
   if (!targetUrl) return apiError("No preview URL available", 404);
 

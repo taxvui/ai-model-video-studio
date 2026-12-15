@@ -12,6 +12,10 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useStudio, type SelectedReferenceChip } from "@/components/providers/StudioProvider";
+import {
+  formatAtlasReference,
+  parseAtlasReference,
+} from "@/lib/media/atlas-urls";
 
 export interface AtlasItemDTO {
   id: string;
@@ -30,6 +34,7 @@ export interface AtlasItemDTO {
   poseAction: string;
   angles: Array<{
     angle: string;
+    highResInputUrl?: string | null;
     previewThumbUrl?: string | null;
     previewFullUrl?: string | null;
   }>;
@@ -38,6 +43,7 @@ export interface AtlasItemDTO {
   mirrorStatus: string;
   sourceName: string;
   license: string;
+  highResInputUrl?: string | null;
   thumbUrl: string | null;
   fullUrl: string | null;
 }
@@ -144,38 +150,69 @@ export function AtlasBrowser({
     void fetchCatalog();
   }, [fetchCatalog]);
 
-  function isSelected(ref: string): boolean {
-    if (kind === "face") return draft.faceRef?.ref === ref;
-    if (kind === "model") return draft.modelRef?.ref === ref;
-    if (kind === "outfit") return draft.outfitRefs.some((o) => o.ref === ref);
-    return draft.poseRefs.some((p) => p.ref === ref);
+  function matchesRefItem(candidateRef: string | undefined, targetRefOrId: string): boolean {
+    if (!candidateRef) return false;
+    if (candidateRef === targetRefOrId) return true;
+    if (candidateRef.startsWith("atlas:") || targetRefOrId.startsWith("atlas:")) {
+      return (
+        parseAtlasReference(candidateRef).atlasId ===
+        parseAtlasReference(targetRefOrId).atlasId
+      );
+    }
+    return false;
+  }
+
+  function isSelected(refOrId: string): boolean {
+    if (kind === "face") return matchesRefItem(draft.faceRef?.ref, refOrId);
+    if (kind === "model") return matchesRefItem(draft.modelRef?.ref, refOrId);
+    if (kind === "outfit") {
+      return draft.outfitRefs.some((o) => matchesRefItem(o.ref, refOrId));
+    }
+    return draft.poseRefs.some((p) => matchesRefItem(p.ref, refOrId));
   }
 
   function toggleSelect(chip: SelectedReferenceChip, angle?: string) {
     if (kind === "face") {
-      updateDraft({ faceRef: draft.faceRef?.ref === chip.ref ? undefined : chip });
+      updateDraft({
+        faceRef: matchesRefItem(draft.faceRef?.ref, chip.ref) ? undefined : chip,
+      });
     } else if (kind === "model") {
-      updateDraft({ modelRef: draft.modelRef?.ref === chip.ref ? undefined : chip });
+      updateDraft({
+        modelRef: matchesRefItem(draft.modelRef?.ref, chip.ref) ? undefined : chip,
+      });
     } else if (kind === "outfit") {
-      const exists = draft.outfitRefs.some((o) => o.ref === chip.ref);
+      const exists = draft.outfitRefs.some((o) => matchesRefItem(o.ref, chip.ref));
       updateDraft({
         outfitRefs: exists
-          ? draft.outfitRefs.filter((o) => o.ref !== chip.ref)
+          ? draft.outfitRefs.filter((o) => !matchesRefItem(o.ref, chip.ref))
           : [...draft.outfitRefs, chip],
       });
     } else {
-      const exists = draft.poseRefs.some((p) => p.ref === chip.ref);
-      updateDraft({
-        poseRefs: exists
-          ? draft.poseRefs.filter((p) => p.ref !== chip.ref)
-          : [...draft.poseRefs, chip],
-        ...(angle ? { poseAngle: angle } : {}),
-      });
+      const existingPose = draft.poseRefs.find((p) => matchesRefItem(p.ref, chip.ref));
+      if (existingPose && existingPose.ref === chip.ref) {
+        updateDraft({
+          poseRefs: draft.poseRefs.filter((p) => !matchesRefItem(p.ref, chip.ref)),
+        });
+      } else if (existingPose) {
+        updateDraft({
+          poseRefs: draft.poseRefs.map((p) =>
+            matchesRefItem(p.ref, chip.ref) ? chip : p
+          ),
+          ...(angle ? { poseAngle: angle } : {}),
+        });
+      } else {
+        updateDraft({
+          poseRefs: [...draft.poseRefs, chip],
+          ...(angle ? { poseAngle: angle } : {}),
+        });
+      }
     }
     pushToast({
       kind: "success",
-      title: locale === "vi" ? "Đã cập nhật tham chiếu" : "Reference updated",
-      description: chip.label,
+      title: locale === "vi" ? "Đã cập nhật tham chiếu (HD Input)" : "Reference updated (HD Input)",
+      description: chip.fullInputUrl
+        ? `${chip.label} → ${chip.fullInputUrl.split("/").pop()}`
+        : chip.label,
     });
   }
 
@@ -475,11 +512,24 @@ export function AtlasBrowser({
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {items.map((item) => {
-            const ref = `atlas:${item.id}`;
+            const selectedPose =
+              kind === "pose"
+                ? draft.poseRefs.find((p) => matchesRefItem(p.ref, `atlas:${item.id}`))
+                : undefined;
+            const activeAngle =
+              selectedAngles[item.id] ??
+              selectedPose?.angle ??
+              item.angles[0]?.angle ??
+              "front";
+            const ref =
+              kind === "pose"
+                ? formatAtlasReference(item.id, activeAngle)
+                : formatAtlasReference(item.id);
             const active = isSelected(ref);
-            const activeAngle = selectedAngles[item.id] ?? item.angles[0]?.angle ?? "front";
             const angleObj = item.angles.find((a) => a.angle === activeAngle);
             const displayUrl = angleObj?.previewThumbUrl || item.thumbUrl;
+            const resolvedHighResUrl =
+              angleObj?.highResInputUrl || item.highResInputUrl || item.fullUrl;
 
             return (
               <div
@@ -509,6 +559,14 @@ export function AtlasBrowser({
                   <span className="absolute left-2 top-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-mono text-white">
                     {item.externalCode}
                   </span>
+                  {resolvedHighResUrl && (
+                    <span
+                      title={resolvedHighResUrl}
+                      className="absolute bottom-2 right-2 rounded-md bg-emerald-950/85 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300 ring-1 ring-emerald-500/30"
+                    >
+                      Thumb UI · HD Input
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex flex-1 flex-col justify-between p-3">
@@ -527,12 +585,34 @@ export function AtlasBrowser({
                           <button
                             key={a.angle}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
                               setSelectedAngles((prev) => ({
                                 ...prev,
                                 [item.id]: a.angle,
-                              }))
-                            }
+                              }));
+                              if (active) {
+                                const updatedRef = formatAtlasReference(item.id, a.angle);
+                                const updatedChip: SelectedReferenceChip = {
+                                  ref: updatedRef,
+                                  label: `${item.title} (${a.angle})`,
+                                  thumbUrl: a.previewThumbUrl || item.thumbUrl,
+                                  fullInputUrl:
+                                    a.highResInputUrl ||
+                                    item.highResInputUrl ||
+                                    item.fullUrl,
+                                  angle: a.angle,
+                                  meta: item.externalCode,
+                                };
+                                updateDraft({
+                                  poseRefs: draft.poseRefs.map((p) =>
+                                    matchesRefItem(p.ref, `atlas:${item.id}`)
+                                      ? updatedChip
+                                      : p
+                                  ),
+                                  poseAngle: a.angle,
+                                });
+                              }
+                            }}
                             className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                               activeAngle === a.angle
                                 ? "bg-indigo-600 text-white"
@@ -553,8 +633,13 @@ export function AtlasBrowser({
                         toggleSelect(
                           {
                             ref,
-                            label: item.title,
+                            label:
+                              kind === "pose"
+                                ? `${item.title} (${activeAngle})`
+                                : item.title,
                             thumbUrl: displayUrl,
+                            fullInputUrl: resolvedHighResUrl,
+                            angle: kind === "pose" ? activeAngle : undefined,
                             meta: item.externalCode,
                           },
                           activeAngle
@@ -589,6 +674,7 @@ export function AtlasBrowser({
                             ref,
                             label: item.title,
                             thumbUrl: displayUrl,
+                            fullInputUrl: resolvedHighResUrl,
                             meta: item.hairStyle || item.hairKey,
                           })
                         }

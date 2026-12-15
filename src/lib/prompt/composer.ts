@@ -20,6 +20,7 @@ export interface ComposeImagePromptInput {
     profileId?: string;
     characterCode?: string;
     referenceImage?: string;
+    modelBodyRef?: string;
     additionalApprovedRefs?: string[];
     identityDescription?: string;
     hair?: string;
@@ -69,6 +70,7 @@ export interface StructuredImagePromptJson {
     profileId?: string;
     characterCode?: string;
     referenceImage?: string;
+    modelBodyRef?: string;
     approvedReferenceImages: string[];
     identityDescription: string;
     hair: string;
@@ -131,6 +133,7 @@ export function composeStructuredImagePrompt(
       profileId: input.character?.profileId,
       characterCode: input.character?.characterCode,
       referenceImage: input.character?.referenceImage,
+      modelBodyRef: input.character?.modelBodyRef,
       approvedReferenceImages:
         input.character?.useApprovedOutputsAsRef === false
           ? []
@@ -196,8 +199,14 @@ export function composeStructuredImagePrompt(
     });
   };
 
-  // Priority order: Primary Face -> Product -> Outfit -> Pose -> Approved Consistency Refs
+  // Priority order: Primary Face -> Full-Body Styling Model -> Product -> Outfit -> Pose -> Approved Consistency Refs
   pushRef("primary_face", structuredJson.character.referenceImage);
+  if (
+    structuredJson.character.modelBodyRef &&
+    structuredJson.character.modelBodyRef !== structuredJson.character.referenceImage
+  ) {
+    pushRef("model_body", structuredJson.character.modelBodyRef);
+  }
   for (const prodRef of structuredJson.product.referenceImages) {
     pushRef("product", prodRef);
   }
@@ -233,6 +242,8 @@ export function composeStructuredImagePrompt(
     switch (entry.role) {
       case "primary_face":
         return `- [Reference Image #${entry.slot}]: PRIMARY FACIAL IDENTITY. Use this image as the authoritative facial identity reference (facial structure, eyes, nose, jawline, skin tone, hair framing).`;
+      case "model_body":
+        return `- [Reference Image #${entry.slot}]: MODEL STYLING & PHYSIQUE REFERENCE. Follow body proportions and overall model styling while preserving the primary facial identity.`;
       case "character_approved":
         return `- [Reference Image #${entry.slot}]: APPROVED CHARACTER CONSISTENCY REFERENCE. Reinforces the exact same person across shots without altering the primary face.`;
       case "outfit":

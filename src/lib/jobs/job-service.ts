@@ -16,6 +16,10 @@ import type {
   GenerationJobItemRecord,
   GenerationJobRecord,
 } from "@/lib/db/types";
+import {
+  parseAtlasReference,
+  resolveAtlasHighResInput,
+} from "@/lib/media/atlas-urls";
 import { parseImageMetadata, parseVideoMagicBytes } from "@/lib/media/image-metadata";
 import type { RuntimeContext } from "@/lib/platform/env";
 import { GeminiImageProvider } from "@/lib/providers/image/gemini-image-provider";
@@ -39,7 +43,11 @@ export interface CreateImageJobInput {
   idempotencyKey?: string;
   structuredPrompt: Record<string, unknown>;
   promptText: string;
-  seriesPrompts?: Array<{ promptText: string; structuredPrompt: Record<string, unknown> }>;
+  seriesPrompts?: Array<{
+    promptText: string;
+    structuredPrompt: Record<string, unknown>;
+    references?: Array<{ ref: string; role: string }>;
+  }>;
   negativePrompt?: string;
   references: JobReferenceInput[];
   aspectRatio: ImageAspectRatio;
@@ -108,8 +116,14 @@ export class JobService {
 
   async resolveReferenceBytes(
     userId: string,
-    ref: string
-  ): Promise<{ bytes: Uint8Array; mimeType: string; label: string }> {
+    ref: string,
+    fallbackPoseAngle?: string
+  ): Promise<{
+    bytes: Uint8Array;
+    mimeType: string;
+    label: string;
+    resolvedSource: string;
+  }> {
     if (ref.startsWith("asset:")) {
       const assetId = ref.slice("asset:".length);
       const asset = await this.db.getUserAssetById(assetId, userId);
@@ -121,28 +135,44 @@ export class JobService {
         throw new Error(`Storage object missing for asset ${assetId}`);
       }
       const bytes = await readStreamToBytes(obj.body);
-      return { bytes, mimeType: asset.mimeType, label: asset.label };
+      return {
+        bytes,
+        mimeType: asset.mimeType,
+        label: asset.label,
+        resolvedSource: asset.storageKey,
+      };
     }
 
-    const atlasId = ref.startsWith("atlas:") ? ref.slice("atlas:".length) : ref;
+    const { atlasId, angle } = parseAtlasReference(ref);
     const atlas = await this.db.getAtlasAssetById(atlasId);
     if (!atlas) {
       throw new Error(`Referenced atlas item not found: ${ref}`);
     }
 
-    const storageKey = atlas.storageFullKey ?? atlas.storageThumbKey;
-    if (storageKey) {
-      const obj = await this.storage.getObject(storageKey);
+    // Strict high-resolution input resolution: NEVER fall back to storageThumbKey or remoteThumbUrl
+    const highRes = resolveAtlasHighResInput(atlas, angle ?? fallbackPoseAngle);
+
+    if (highRes.storageFullKey) {
+      const obj = await this.storage.getObject(highRes.storageFullKey);
       if (obj) {
         const bytes = await readStreamToBytes(obj.body);
-        return { bytes, mimeType: obj.contentType, label: atlas.title };
+        return {
+          bytes,
+          mimeType: obj.contentType,
+          label: highRes.resolvedAngle
+            ? `${atlas.title} (${highRes.resolvedAngle})`
+            : atlas.title,
+          resolvedSource: highRes.storageFullKey,
+        };
       }
     }
 
-    const remoteUrl = atlas.remoteFullUrl ?? atlas.remoteThumbUrl;
-    if (remoteUrl && (this.ctx.env.atlasDevRemoteFallback || this.ctx.env.appEnv !== "production")) {
+    if (
+      highRes.remoteFullUrl &&
+      (this.ctx.env.atlasDevRemoteFallback || this.ctx.env.appEnv !== "production")
+    ) {
       const res = await ssrfSafeFetch(
-        remoteUrl,
+        highRes.remoteFullUrl,
         {},
         {
           extraAllowedHosts: this.getAllowedExtraHosts(),
@@ -151,15 +181,24 @@ export class JobService {
         }
       );
       if (!res.ok) {
-        throw new Error(`Failed to fetch remote atlas reference (${res.status})`);
+        throw new Error(
+          `Failed to fetch high-resolution atlas reference (${res.status}) from ${highRes.remoteFullUrl}`
+        );
       }
       const bytes = new Uint8Array(await res.arrayBuffer());
       const meta = parseImageMetadata(bytes);
-      return { bytes, mimeType: meta.mimeType, label: atlas.title };
+      return {
+        bytes,
+        mimeType: meta.mimeType,
+        label: highRes.resolvedAngle
+          ? `${atlas.title} (${highRes.resolvedAngle})`
+          : atlas.title,
+        resolvedSource: highRes.remoteFullUrl,
+      };
     }
 
     throw new Error(
-      `Atlas item ${atlas.externalCode} is not mirrored to private storage yet. Run 'npm run atlas:mirror' or upload a custom reference.`
+      `High-resolution asset for ${atlas.externalCode} is not available in storage or remote fallback is disabled.`
     );
   }
 
@@ -272,25 +311,67 @@ export class JobService {
     const { job, items } = record;
 
     try {
-      const refPayloads: ImageReferencePayload[] = [];
-      for (const rawRef of job.referenceAssets) {
-        const refStr = String(rawRef.ref ?? "");
-        const role = String(rawRef.role ?? "reference");
-        const resolved = await this.resolveReferenceBytes(job.userId, refStr);
-        refPayloads.push({
-          mimeType: resolved.mimeType,
-          base64Data: bytesToBase64(resolved.bytes),
-          role,
-        });
-      }
+      const fallbackPoseAngle =
+        typeof job.options.poseAngle === "string" ? job.options.poseAngle : undefined;
+      const resolvedCache = new Map<
+        string,
+        { mimeType: string; base64Data: string; resolvedSource: string }
+      >();
+
+      const resolveRefList = async (
+        refs: Array<{ ref?: unknown; role?: unknown }>
+      ): Promise<{
+        payloads: ImageReferencePayload[];
+        audit: Array<{ ref: string; role: string; highResSource: string }>;
+      }> => {
+        const payloads: ImageReferencePayload[] = [];
+        const audit: Array<{ ref: string; role: string; highResSource: string }> = [];
+        for (const rawRef of refs) {
+          const refStr = String(rawRef.ref ?? "");
+          if (!refStr) continue;
+          const role = String(rawRef.role ?? "reference");
+          let cached = resolvedCache.get(refStr);
+          if (!cached) {
+            const resolved = await this.resolveReferenceBytes(
+              job.userId,
+              refStr,
+              role === "pose" ? fallbackPoseAngle : undefined
+            );
+            cached = {
+              mimeType: resolved.mimeType,
+              base64Data: bytesToBase64(resolved.bytes),
+              resolvedSource: resolved.resolvedSource,
+            };
+            resolvedCache.set(refStr, cached);
+          }
+          payloads.push({
+            mimeType: cached.mimeType,
+            base64Data: cached.base64Data,
+            role,
+          });
+          audit.push({
+            ref: refStr,
+            role,
+            highResSource: cached.resolvedSource,
+          });
+        }
+        return { payloads, audit };
+      };
+
+      const baseResolved = await resolveRefList(job.referenceAssets);
+      const refPayloads = baseResolved.payloads;
 
       await this.db.updateJob(jobId, {
         status: "processing",
         progressPct: 20,
+        referenceAssets: baseResolved.audit,
       });
 
       const seriesPrompts = Array.isArray(job.options.seriesPrompts)
-        ? (job.options.seriesPrompts as Array<{ promptText: string }>)
+        ? (job.options.seriesPrompts as Array<{
+            promptText: string;
+            references?: Array<{ ref: string; role: string }>;
+          }>)
         : [];
 
       const concurrency = Math.max(1, Math.min(3, this.ctx.env.maxConcurrentImageJobs));
@@ -313,8 +394,12 @@ export class JobService {
           }
 
           await this.db.updateJobItem(item.id, { status: "processing" });
-          const itemPrompt =
-            seriesPrompts[item.itemIndex]?.promptText || job.promptText;
+          const seriesEntry = seriesPrompts[item.itemIndex];
+          const itemPrompt = seriesEntry?.promptText || job.promptText;
+          const itemRefs =
+            seriesEntry?.references && seriesEntry.references.length > 0
+              ? (await resolveRefList(seriesEntry.references)).payloads
+              : refPayloads;
 
           let lastErr: Error | null = null;
           let success = false;
@@ -323,7 +408,7 @@ export class JobService {
               const result = await this.imageProvider.generateSingleImage({
                 model: job.model,
                 prompt: itemPrompt,
-                references: refPayloads,
+                references: itemRefs,
                 aspectRatio: job.aspectRatio as ImageAspectRatio,
                 resolution: job.requestedResolution as ImageResolution,
               });

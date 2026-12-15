@@ -12,7 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const RAW_BASE = "https://raw.githubusercontent.com/viberesource/RuiC-PoseAtlas/main";
+const RAW_DATA_BASE = "https://raw.githubusercontent.com/viberesource/RuiC-PoseAtlas/main";
+const ASSET_CDN_BASE = "https://hruiccc.github.io/RuiC-PoseAtlas";
 const root = process.cwd();
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
@@ -33,7 +34,7 @@ async function loadJsonFile(filename) {
     return JSON.parse(fs.readFileSync(cachedPath, "utf8"));
   }
 
-  const url = `${RAW_BASE}/data/${filename}`;
+  const url = `${RAW_DATA_BASE}/data/${filename}`;
   console.log(`[atlas:import] Downloading ${url} ...`);
   const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
   if (!res.ok) {
@@ -73,8 +74,8 @@ function buildAtlasRecords(posesData, costumesData, facesData) {
     const fullRel = primary?.full ?? null;
     const angles = variants.map((v) => ({
       angle: v.angle,
-      thumb: `${RAW_BASE}/${v.thumb}`,
-      full: `${RAW_BASE}/${v.full}`,
+      thumb: `${ASSET_CDN_BASE}/${v.thumb}`,
+      full: `${ASSET_CDN_BASE}/${v.full}`,
     }));
 
     records.push({
@@ -98,8 +99,8 @@ function buildAtlasRecords(posesData, costumesData, facesData) {
       width: null,
       height: null,
       expectedBytes: null,
-      remoteThumbUrl: thumbRel ? `${RAW_BASE}/${thumbRel}` : null,
-      remoteFullUrl: fullRel ? `${RAW_BASE}/${fullRel}` : null,
+      remoteThumbUrl: thumbRel ? `${ASSET_CDN_BASE}/${thumbRel}` : null,
+      remoteFullUrl: fullRel ? `${ASSET_CDN_BASE}/${fullRel}` : null,
       storageThumbKey: null,
       storageFullKey: null,
       mirrorStatus: "remote_only",
@@ -135,8 +136,8 @@ function buildAtlasRecords(posesData, costumesData, facesData) {
       width: null,
       height: null,
       expectedBytes: null,
-      remoteThumbUrl: c.thumb ? `${RAW_BASE}/${c.thumb}` : null,
-      remoteFullUrl: c.image ? `${RAW_BASE}/${c.image}` : null,
+      remoteThumbUrl: c.thumb ? `${ASSET_CDN_BASE}/${c.thumb}` : null,
+      remoteFullUrl: c.image ? `${ASSET_CDN_BASE}/${c.image}` : null,
       storageThumbKey: null,
       storageFullKey: null,
       mirrorStatus: "remote_only",

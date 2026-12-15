@@ -18,9 +18,11 @@ export interface ToastMessage {
 }
 
 export interface SelectedReferenceChip {
-  ref: string; // "atlas:<id>" or "asset:<id>"
+  ref: string; // "atlas:<id>[@<angle>]" or "asset:<id>"
   label: string;
   thumbUrl?: string | null;
+  fullInputUrl?: string | null;
+  angle?: string;
   meta?: string;
 }
 

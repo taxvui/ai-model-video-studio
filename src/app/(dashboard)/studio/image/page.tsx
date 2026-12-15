@@ -25,6 +25,10 @@ import {
   type ImageAspectRatio,
   type ImageResolution,
 } from "@/lib/capabilities/matrix";
+import {
+  formatAtlasReference,
+  parseAtlasReference,
+} from "@/lib/media/atlas-urls";
 import { composeStructuredImagePrompt } from "@/lib/prompt/composer";
 
 interface JobPollItem {
@@ -56,7 +60,16 @@ export default function ImageStudioPage() {
 
   const [activeStep, setActiveStep] = useState(0);
   const [characters, setCharacters] = useState<
-    Array<{ id: string; characterCode: string; name: string; primaryFaceRef: string; identityDescription: string; hairStyle: string; hairColor: string }>
+    Array<{
+      id: string;
+      characterCode: string;
+      name: string;
+      primaryFaceRef: string;
+      fullBodyRef?: string | null;
+      identityDescription: string;
+      hairStyle: string;
+      hairColor: string;
+    }>
   >([]);
   const [products, setProducts] = useState<
     Array<{
@@ -134,11 +147,16 @@ export default function ImageStudioPage() {
     return composeStructuredImagePrompt({
       model,
       character:
-        draft.faceRef || selectedChar
+        draft.faceRef || draft.modelRef || selectedChar
           ? {
               profileId: selectedChar?.id,
               characterCode: selectedChar?.characterCode,
-              referenceImage: draft.faceRef?.ref || selectedChar?.primaryFaceRef,
+              referenceImage:
+                draft.faceRef?.ref ||
+                selectedChar?.primaryFaceRef ||
+                draft.modelRef?.ref,
+              modelBodyRef:
+                draft.modelRef?.ref || selectedChar?.fullBodyRef || undefined,
               identityDescription: selectedChar?.identityDescription,
               hair: selectedChar
                 ? `${selectedChar.hairStyle} ${selectedChar.hairColor}`.trim()
@@ -284,10 +302,11 @@ export default function ImageStudioPage() {
           model,
           outputCount: effectiveCount,
           character:
-            draft.faceRef || draft.characterProfileId
+            draft.faceRef || draft.modelRef || draft.characterProfileId
               ? {
                   profileId: draft.characterProfileId,
-                  referenceImage: draft.faceRef?.ref,
+                  referenceImage: draft.faceRef?.ref || draft.modelRef?.ref,
+                  modelBodyRef: draft.modelRef?.ref,
                   identityLock: draft.identityLock,
                 }
               : undefined,
@@ -571,12 +590,32 @@ export default function ImageStudioPage() {
               </div>
             </div>
 
-            <p className="text-xs text-[var(--text-secondary)]">
-              {locale === "vi" ? "Khuôn mặt đang chọn:" : "Active face reference:"}{" "}
-              <strong className="text-[var(--text-primary)]">
-                {draft.faceRef?.label || (locale === "vi" ? "Chưa chọn" : "None")}
-              </strong>
-            </p>
+            <div className="space-y-1 text-xs text-[var(--text-secondary)]">
+              <p>
+                {locale === "vi" ? "Khuôn mặt đang chọn:" : "Active face reference:"}{" "}
+                <strong className="text-[var(--text-primary)]">
+                  {draft.faceRef?.label || (locale === "vi" ? "Chưa chọn" : "None")}
+                </strong>
+                {draft.faceRef?.fullInputUrl && (
+                  <span className="ml-2 font-mono text-[10px] text-emerald-300">
+                    (HD Input: {draft.faceRef.fullInputUrl})
+                  </span>
+                )}
+              </p>
+              {draft.modelRef && (
+                <p>
+                  {locale === "vi" ? "Người mẫu styling:" : "Styling model reference:"}{" "}
+                  <strong className="text-[var(--text-primary)]">
+                    {draft.modelRef.label}
+                  </strong>
+                  {draft.modelRef.fullInputUrl && (
+                    <span className="ml-2 font-mono text-[10px] text-emerald-300">
+                      (HD Input: {draft.modelRef.fullInputUrl})
+                    </span>
+                  )}
+                </p>
+              )}
+            </div>
             <p className="text-[11px] text-amber-300">
               {t.imageWizard.consistencyDisclaimer}
             </p>
@@ -621,7 +660,37 @@ export default function ImageStudioPage() {
               <label className="mb-1 block text-xs font-semibold">
                 {locale === "vi" ? "Mô tả chi tiết trang phục bổ sung" : "Additional Outfit Notes"}
               </label>
-              <textarea
+              {draft.poseRefs.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {draft.poseRefs.map((p) => (
+                  <span
+                    key={p.ref}
+                    title={p.fullInputUrl || p.ref}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 text-xs"
+                  >
+                    <span>{p.label}</span>
+                    {p.fullInputUrl && (
+                      <span className="font-mono text-[10px] text-emerald-300">
+                        [{p.fullInputUrl.split("/").pop()}]
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft({
+                          poseRefs: draft.poseRefs.filter((x) => x.ref !== p.ref),
+                        })
+                      }
+                      className="text-rose-300"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <textarea
                 rows={3}
                 value={outfitDescription}
                 onChange={(e) => setOutfitDescription(e.target.value)}
@@ -638,9 +707,15 @@ export default function ImageStudioPage() {
               {draft.outfitRefs.map((o) => (
                 <span
                   key={o.ref}
+                  title={o.fullInputUrl || o.ref}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-500/15 px-2.5 py-1 text-xs"
                 >
-                  {o.label}
+                  <span>{o.label}</span>
+                  {o.fullInputUrl && (
+                    <span className="font-mono text-[10px] text-emerald-300">
+                      [{o.fullInputUrl.split("/").pop()}]
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -690,7 +765,27 @@ export default function ImageStudioPage() {
                 </label>
                 <select
                   value={draft.poseAngle}
-                  onChange={(e) => updateDraft({ poseAngle: e.target.value })}
+                  onChange={(e) => {
+                    const nextAngle = e.target.value;
+                    updateDraft({
+                      poseAngle: nextAngle,
+                      ...(draft.poseRefs.length === 1 &&
+                      draft.poseRefs[0].ref.startsWith("atlas:pose:")
+                        ? {
+                            poseRefs: [
+                              {
+                                ...draft.poseRefs[0],
+                                ref: formatAtlasReference(
+                                  parseAtlasReference(draft.poseRefs[0].ref).atlasId,
+                                  nextAngle
+                                ),
+                                angle: nextAngle,
+                              },
+                            ],
+                          }
+                        : {}),
+                    });
+                  }}
                   className="studio-input w-full px-3 py-2 text-xs"
                 >
                   {["front", "high", "low", "side", "diagonal"].map((a) => (
@@ -712,6 +807,36 @@ export default function ImageStudioPage() {
                 {t.imageWizard.seriesMode}
               </label>
             </div>
+
+            {draft.poseRefs.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {draft.poseRefs.map((p) => (
+                  <span
+                    key={p.ref}
+                    title={p.fullInputUrl || p.ref}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 text-xs"
+                  >
+                    <span>{p.label}</span>
+                    {p.fullInputUrl && (
+                      <span className="font-mono text-[10px] text-emerald-300">
+                        [{p.fullInputUrl.split("/").pop()}]
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft({
+                          poseRefs: draft.poseRefs.filter((x) => x.ref !== p.ref),
+                        })
+                      }
+                      className="text-rose-300"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
 
             <textarea
               rows={2}
@@ -1075,7 +1200,37 @@ export default function ImageStudioPage() {
                 <p className="mb-1 text-[11px] font-semibold text-[var(--text-secondary)]">
                   Final Prompt ({composedPreview.orderedReferenceRefs.length} refs attached)
                 </p>
-                <textarea
+                {draft.poseRefs.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {draft.poseRefs.map((p) => (
+                  <span
+                    key={p.ref}
+                    title={p.fullInputUrl || p.ref}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 text-xs"
+                  >
+                    <span>{p.label}</span>
+                    {p.fullInputUrl && (
+                      <span className="font-mono text-[10px] text-emerald-300">
+                        [{p.fullInputUrl.split("/").pop()}]
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft({
+                          poseRefs: draft.poseRefs.filter((x) => x.ref !== p.ref),
+                        })
+                      }
+                      className="text-rose-300"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <textarea
                   rows={6}
                   readOnly={!useManualPrompt}
                   value={useManualPrompt ? manualOverride : composedPreview.finalPromptText}

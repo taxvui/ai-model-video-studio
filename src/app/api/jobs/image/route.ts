@@ -19,6 +19,7 @@ const CreateImageJobSchema = z.object({
       profileId: z.string().optional(),
       characterCode: z.string().optional(),
       referenceImage: z.string().optional(),
+      modelBodyRef: z.string().optional(),
       additionalApprovedRefs: z.array(z.string()).optional(),
       identityDescription: z.string().optional(),
       hair: z.string().optional(),
@@ -127,6 +128,7 @@ export async function POST(req: Request) {
         ...data.character,
         characterCode: profile.characterCode,
         referenceImage: data.character.referenceImage || profile.primaryFaceRef,
+        modelBodyRef: data.character.modelBodyRef || profile.fullBodyRef || undefined,
         additionalApprovedRefs: approvedRefs,
         identityDescription:
           data.character.identityDescription || profile.identityDescription,
@@ -166,6 +168,7 @@ export async function POST(req: Request) {
   let seriesPrompts: Array<{
     promptText: string;
     structuredPrompt: Record<string, unknown>;
+    references: Array<{ ref: string; role: string }>;
   }> | undefined;
 
   if (data.jobType === "image_series" && data.seriesVariants && data.seriesVariants.length > 0) {
@@ -173,6 +176,7 @@ export async function POST(req: Request) {
       (c) => ({
         promptText: c.finalPromptText,
         structuredPrompt: c.structuredJson as unknown as Record<string, unknown>,
+        references: c.orderedReferenceRefs.map((r) => ({ ref: r.ref, role: r.role })),
       })
     );
   }
@@ -202,6 +206,7 @@ export async function POST(req: Request) {
         style: data.style,
         realismLevel: data.realismLevel,
         autoVariations: data.autoVariations,
+        poseAngle: data.pose?.cameraAngle?.split("/")[0]?.trim() || undefined,
       },
     });
 

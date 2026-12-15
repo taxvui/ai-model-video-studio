@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { AtlasKind, AtlasMirrorStatus } from "@/lib/db/types";
+import { normalizeAtlasRemoteUrl } from "@/lib/media/atlas-urls";
 
 const QuerySchema = z.object({
   kind: z.enum(["face", "model", "outfit", "pose"]).optional(),
@@ -56,34 +57,47 @@ export async function GET(req: Request) {
 
   const items = await Promise.all(
     result.items.map(async (item) => {
+      const normalizedRemoteThumb = normalizeAtlasRemoteUrl(item.remoteThumbUrl);
+      const normalizedRemoteFull = normalizeAtlasRemoteUrl(item.remoteFullUrl);
+
       let thumbUrl: string | null = null;
       let fullUrl: string | null = null;
 
       if (item.storageThumbKey) {
         thumbUrl = await storage.getSignedReadUrl(item.storageThumbKey, 3600);
-      } else if (item.remoteThumbUrl && ctx.env.atlasDevRemoteFallback) {
+      } else if (normalizedRemoteThumb && ctx.env.atlasDevRemoteFallback) {
         thumbUrl = `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=thumb`;
       }
 
       if (item.storageFullKey) {
         fullUrl = await storage.getSignedReadUrl(item.storageFullKey, 3600);
-      } else if (item.remoteFullUrl && ctx.env.atlasDevRemoteFallback) {
+      } else if (normalizedRemoteFull && ctx.env.atlasDevRemoteFallback) {
         fullUrl = `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=full`;
       }
 
       return {
         ...item,
+        remoteThumbUrl: normalizedRemoteThumb,
+        remoteFullUrl: normalizedRemoteFull,
+        highResInputUrl: normalizedRemoteFull,
         thumbUrl,
         fullUrl,
-        angles: item.angles.map((a) => ({
-          ...a,
-          previewThumbUrl: ctx.env.atlasDevRemoteFallback
-            ? `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=thumb&angle=${encodeURIComponent(a.angle)}`
-            : thumbUrl,
-          previewFullUrl: ctx.env.atlasDevRemoteFallback
-            ? `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=full&angle=${encodeURIComponent(a.angle)}`
-            : fullUrl,
-        })),
+        angles: item.angles.map((a) => {
+          const angleThumb = normalizeAtlasRemoteUrl(a.thumb);
+          const angleFull = normalizeAtlasRemoteUrl(a.full);
+          return {
+            angle: a.angle,
+            thumb: angleThumb ?? a.thumb,
+            full: angleFull ?? a.full,
+            highResInputUrl: angleFull,
+            previewThumbUrl: ctx.env.atlasDevRemoteFallback
+              ? `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=thumb&angle=${encodeURIComponent(a.angle)}`
+              : thumbUrl,
+            previewFullUrl: ctx.env.atlasDevRemoteFallback
+              ? `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=full&angle=${encodeURIComponent(a.angle)}`
+              : fullUrl,
+          };
+        }),
       };
     })
   );
