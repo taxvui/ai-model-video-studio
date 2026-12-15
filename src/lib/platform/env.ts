@@ -60,6 +60,8 @@ export interface StudioEnvConfig {
   netlifyAuthToken?: string;
 
   authSecret: string;
+  authSecretConfigured: boolean;
+  netlifyBlobsContextConfigured: boolean;
   adminEmail: string;
   adminInitialPassword?: string;
   cronSecret?: string;
@@ -80,7 +82,8 @@ export interface RuntimeContext {
   runtime: "cloudflare-workers" | "node";
 }
 
-let devEphemeralAuthSecret: string | null = null;
+let ephemeralAuthSecret: string | null = null;
+let warnedMissingProdAuthSecret = false;
 
 function toPositiveInt(raw: string | undefined, fallback: number, max?: number): number {
   if (!raw) return fallback;
@@ -156,19 +159,24 @@ export async function getRuntimeContext(
       ? rawAppEnv
       : "development";
 
-  let authSecret = readVar(mergedBindings, "AUTH_SECRET");
+  const explicitAuthSecret = readVar(mergedBindings, "AUTH_SECRET");
+  let authSecret = explicitAuthSecret;
   if (!authSecret) {
-    if (appEnv === "production") {
-      // Derive an explicit failure state rather than using a static string in production
-      throw new Error(
-        "AUTH_SECRET is required in production. Set a strong random secret in environment variables."
+    if (!ephemeralAuthSecret) {
+      ephemeralAuthSecret = randomTokenHex(32);
+    }
+    authSecret = ephemeralAuthSecret;
+    if (appEnv === "production" && !warnedMissingProdAuthSecret) {
+      warnedMissingProdAuthSecret = true;
+      console.warn(
+        "[AI Studio] AUTH_SECRET is not set in environment variables. Using a 256-bit ephemeral secret per instance; configure AUTH_SECRET in your hosting provider for persistent sessions across cold starts."
       );
     }
-    if (!devEphemeralAuthSecret) {
-      devEphemeralAuthSecret = randomTokenHex(32);
-    }
-    authSecret = devEphemeralAuthSecret;
   }
+
+  const netlifyBlobsContextConfigured = Boolean(
+    readVar(mergedBindings, "NETLIFY_BLOBS_CONTEXT")
+  );
 
   const rawStorage = readVar(mergedBindings, "STORAGE_PROVIDER");
   let storageProvider: StudioEnvConfig["storageProvider"] = "local-fs";
@@ -185,8 +193,9 @@ export async function getRuntimeContext(
   } else if (readVar(mergedBindings, "BLOB_READ_WRITE_TOKEN")) {
     storageProvider = "vercel-blob";
   } else if (
-    readVar(mergedBindings, "NETLIFY_SITE_ID") &&
-    readVar(mergedBindings, "NETLIFY_AUTH_TOKEN")
+    netlifyBlobsContextConfigured ||
+    (readVar(mergedBindings, "NETLIFY_SITE_ID") &&
+      readVar(mergedBindings, "NETLIFY_AUTH_TOKEN"))
   ) {
     storageProvider = "netlify-blobs";
   }
@@ -234,6 +243,8 @@ export async function getRuntimeContext(
     netlifyAuthToken: readVar(mergedBindings, "NETLIFY_AUTH_TOKEN"),
 
     authSecret,
+    authSecretConfigured: Boolean(explicitAuthSecret),
+    netlifyBlobsContextConfigured,
     adminEmail: readVar(mergedBindings, "ADMIN_EMAIL") ?? "admin@studio.local",
     adminInitialPassword: readVar(mergedBindings, "ADMIN_INITIAL_PASSWORD"),
     cronSecret: readVar(mergedBindings, "CRON_SECRET"),
@@ -262,8 +273,7 @@ export async function getRuntimeContext(
       50
     ),
     atlasDevRemoteFallback:
-      (readVar(mergedBindings, "ATLAS_DEV_REMOTE_FALLBACK") ??
-        (appEnv === "development" ? "true" : "false")) === "true",
+      (readVar(mergedBindings, "ATLAS_DEV_REMOTE_FALLBACK") ?? "true") !== "false",
   };
 
   return {
@@ -338,7 +348,10 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
         : env.storageProvider === "vercel-blob"
           ? Boolean(env.blobReadWriteToken)
           : env.storageProvider === "netlify-blobs"
-            ? Boolean(env.netlifySiteId && env.netlifyAuthToken)
+            ? Boolean(
+                env.netlifyBlobsContextConfigured ||
+                  (env.netlifySiteId && env.netlifyAuthToken)
+              )
             : runtime === "node";
 
   return {
@@ -369,7 +382,7 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
       publicBaseUrlConfigured: Boolean(env.storagePublicBaseUrl),
     },
     security: {
-      authSecretConfigured: Boolean(readVar(bindings, "AUTH_SECRET")),
+      authSecretConfigured: env.authSecretConfigured,
       adminEmail: env.adminEmail,
       atlasDevRemoteFallback: env.atlasDevRemoteFallback,
     },

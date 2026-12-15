@@ -17,5 +17,6 @@ export async function GET(req: Request) {
     user: auth?.user ?? null,
     requiresInitialSetup: !bootstrap.hasUsers,
     defaultAdminEmail: ctx.env.adminEmail,
+    authSecretConfigured: ctx.env.authSecretConfigured,
   });
 }

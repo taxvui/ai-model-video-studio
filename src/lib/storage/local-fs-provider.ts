@@ -12,15 +12,37 @@ export async function createLocalFsStorageProvider(
   authSecret: string,
   baseDir?: string
 ): Promise<StorageProvider> {
-  const [fs, path] = await Promise.all([
+  const [fs, path, os] = await Promise.all([
     import(/* webpackIgnore: true */ "node:fs"),
     import(/* webpackIgnore: true */ "node:path"),
+    import(/* webpackIgnore: true */ "node:os"),
   ]);
 
-  const rootDir = path.resolve(
-    baseDir ?? path.resolve(process.cwd(), ".local-storage")
+  const isServerlessReadOnlyRoot = Boolean(
+    process.env.LAMBDA_TASK_ROOT ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.NETLIFY ||
+      process.env.VERCEL
   );
-  fs.mkdirSync(rootDir, { recursive: true });
+
+  let rootDir: string;
+  if (baseDir) {
+    rootDir = path.resolve(baseDir);
+    fs.mkdirSync(rootDir, { recursive: true });
+  } else if (isServerlessReadOnlyRoot) {
+    rootDir = path.join(os.tmpdir(), "ai-model-video-studio-storage");
+    fs.mkdirSync(rootDir, { recursive: true });
+  } else {
+    const preferredDir = path.resolve(process.cwd(), ".local-storage");
+    try {
+      fs.mkdirSync(preferredDir, { recursive: true });
+      fs.accessSync(preferredDir, fs.constants.W_OK);
+      rootDir = preferredDir;
+    } catch {
+      rootDir = path.join(os.tmpdir(), "ai-model-video-studio-storage");
+      fs.mkdirSync(rootDir, { recursive: true });
+    }
+  }
 
   function resolveSafePath(key: string): string {
     const safeKey = sanitizeStorageKey(key);

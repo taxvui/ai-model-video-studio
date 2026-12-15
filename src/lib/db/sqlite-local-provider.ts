@@ -18,18 +18,41 @@ const initializedPaths = new Set<string>();
 export async function createSqliteLocalProvider(
   dbPath?: string
 ): Promise<DatabaseProvider> {
-  const [{ DatabaseSync }, fs, path] = await Promise.all([
+  const [{ DatabaseSync }, fs, path, os] = await Promise.all([
     import(/* webpackIgnore: true */ "node:sqlite"),
     import(/* webpackIgnore: true */ "node:fs"),
     import(/* webpackIgnore: true */ "node:path"),
+    import(/* webpackIgnore: true */ "node:os"),
   ]);
 
-  const resolvedPath =
-    dbPath ??
-    path.resolve(process.cwd(), ".local-data", "studio.sqlite");
+  const isServerlessReadOnlyRoot = Boolean(
+    process.env.LAMBDA_TASK_ROOT ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.NETLIFY ||
+      process.env.VERCEL
+  );
 
-  if (resolvedPath !== ":memory:") {
-    fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+  let resolvedPath: string;
+  if (dbPath) {
+    resolvedPath = dbPath;
+    if (resolvedPath !== ":memory:") {
+      fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+    }
+  } else if (isServerlessReadOnlyRoot) {
+    const tmpDir = path.join(os.tmpdir(), "ai-model-video-studio");
+    fs.mkdirSync(tmpDir, { recursive: true });
+    resolvedPath = path.join(tmpDir, "studio.sqlite");
+  } else {
+    const preferredDir = path.resolve(process.cwd(), ".local-data");
+    try {
+      fs.mkdirSync(preferredDir, { recursive: true });
+      fs.accessSync(preferredDir, fs.constants.W_OK);
+      resolvedPath = path.join(preferredDir, "studio.sqlite");
+    } catch {
+      const tmpDir = path.join(os.tmpdir(), "ai-model-video-studio");
+      fs.mkdirSync(tmpDir, { recursive: true });
+      resolvedPath = path.join(tmpDir, "studio.sqlite");
+    }
   }
 
   const db = new DatabaseSync(resolvedPath);

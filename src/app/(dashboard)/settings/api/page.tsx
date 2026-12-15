@@ -17,6 +17,7 @@ export default function ApiSettingsPage() {
   const [statusData, setStatusData] = useState<{
     diagnostics: {
       runtime: string;
+      appEnv?: string;
       gemini: {
         configured: boolean;
         baseUrl: string;
@@ -33,6 +34,7 @@ export default function ApiSettingsPage() {
       };
       database: { adapter: string; configured: boolean };
       storage: { adapter: string; configured: boolean; publicBaseUrlConfigured: boolean };
+      security?: { authSecretConfigured: boolean; adminEmail: string };
     };
   } | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
@@ -128,6 +130,17 @@ export default function ApiSettingsPage() {
             {locale === "vi" ? "Kiểm tra tất cả" : "Test All Connections"}
           </button>
         </div>
+
+        {d && d.security && !d.security.authSecretConfigured && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-200">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <span>
+              {locale === "vi"
+                ? "Cảnh báo Production: Biến AUTH_SECRET chưa được khai báo cố định trên nền tảng deploy. Hệ thống đang dùng khóa ngẫu nhiên tạm thời trong bộ nhớ (phiên đăng nhập sẽ bị đăng xuất khi serverless cold-start). Hãy thêm AUTH_SECRET vào Environment Variables và Redeploy."
+                : "Production notice: AUTH_SECRET is not set in environment variables. Using an ephemeral in-memory secret (sessions will reset across cold starts). Set AUTH_SECRET in your hosting Environment Variables and redeploy."}
+            </span>
+          </div>
+        )}
 
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />

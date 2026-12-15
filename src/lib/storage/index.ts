@@ -2,7 +2,6 @@ import type { RuntimeContext } from "@/lib/platform/env";
 import { R2StorageProvider, type R2BucketLike } from "./r2-provider";
 import { S3StorageProvider } from "./s3-provider";
 import { VercelBlobStorageProvider } from "./vercel-blob-provider";
-import { NetlifyBlobsStorageProvider } from "./netlify-blobs-provider";
 import type { StorageProvider } from "./types";
 
 let cachedLocalFs: StorageProvider | null = null;
@@ -50,14 +49,20 @@ export async function getStorageProvider(ctx: RuntimeContext): Promise<StoragePr
   }
 
   if (env.storageProvider === "netlify-blobs") {
-    if (!env.netlifySiteId || !env.netlifyAuthToken) {
-      throw new Error("Netlify Blobs selected but NETLIFY_SITE_ID or NETLIFY_AUTH_TOKEN is missing.");
+    if (
+      !env.netlifyBlobsContextConfigured &&
+      (!env.netlifySiteId || !env.netlifyAuthToken)
+    ) {
+      throw new Error(
+        "Netlify Blobs selected outside Netlify runtime without NETLIFY_SITE_ID and NETLIFY_AUTH_TOKEN."
+      );
     }
+    const { NetlifyBlobsStorageProvider } = await import("./netlify-blobs-provider");
     return new NetlifyBlobsStorageProvider(
-      env.netlifySiteId,
-      env.netlifyAuthToken,
       env.appUrl,
-      env.authSecret
+      env.authSecret,
+      env.netlifySiteId,
+      env.netlifyAuthToken
     );
   }
 

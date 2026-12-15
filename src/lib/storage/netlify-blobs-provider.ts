@@ -12,56 +12,62 @@ export class NetlifyBlobsStorageProvider implements StorageProvider {
   private readonly storeName = "ai-studio-media";
 
   constructor(
-    private readonly siteId: string,
-    private readonly authToken: string,
     private readonly appUrl: string,
-    private readonly authSecret: string
+    private readonly authSecret: string,
+    private readonly siteId?: string,
+    private readonly authToken?: string
   ) {}
 
-  private blobApiUrl(key: string): string {
-    const safeKey = sanitizeStorageKey(key);
-    return `https://api.netlify.com/api/v1/blobs/${encodeURIComponent(this.siteId)}/${this.storeName}/${encodeURIComponent(safeKey)}`;
+  private async openStore() {
+    const { getStore } = await import("@netlify/blobs");
+    if (this.siteId && this.authToken) {
+      return getStore({
+        name: this.storeName,
+        siteID: this.siteId,
+        token: this.authToken,
+      });
+    }
+    return getStore(this.storeName);
   }
 
   async putObject(input: PutObjectInput): Promise<{ key: string; size?: number }> {
     const safeKey = sanitizeStorageKey(input.key);
     const bytes = await readStreamToBytes(input.body);
-    const res = await fetch(this.blobApiUrl(safeKey), {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${this.authToken}`,
-        "Content-Type": input.contentType,
+    const store = await this.openStore();
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    await store.set(safeKey, copy.buffer, {
+      metadata: {
+        contentType: input.contentType,
+        size: bytes.byteLength,
+        ...(input.metadata ?? {}),
       },
-      body: bytes as unknown as BodyInit,
     });
-    if (!res.ok) {
-      throw new Error(`Netlify Blobs putObject failed (${res.status})`);
-    }
     return { key: safeKey, size: bytes.byteLength };
   }
 
   async getObject(key: string): Promise<StorageObjectResult | null> {
     const safeKey = sanitizeStorageKey(key);
-    const res = await fetch(this.blobApiUrl(safeKey), {
-      headers: { Authorization: `Bearer ${this.authToken}` },
-    });
-    if (res.status === 404) return null;
-    if (!res.ok || !res.body) {
-      throw new Error(`Netlify Blobs getObject failed (${res.status})`);
-    }
-    const len = res.headers.get("content-length");
+    const store = await this.openStore();
+    const entry = await store.getWithMetadata(safeKey, { type: "stream" });
+    if (entry === null) return null;
+    const contentType =
+      typeof entry.metadata?.contentType === "string"
+        ? entry.metadata.contentType
+        : "application/octet-stream";
+    const size =
+      typeof entry.metadata?.size === "number" ? entry.metadata.size : undefined;
     return {
-      body: res.body,
-      contentType: res.headers.get("content-type") ?? "application/octet-stream",
-      size: len ? Number.parseInt(len, 10) : undefined,
+      body: entry.data,
+      contentType,
+      size,
     };
   }
 
   async deleteObject(key: string): Promise<void> {
-    await fetch(this.blobApiUrl(key), {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${this.authToken}` },
-    });
+    const safeKey = sanitizeStorageKey(key);
+    const store = await this.openStore();
+    await store.delete(safeKey);
   }
 
   async getSignedReadUrl(key: string, expiresInSeconds = 3600): Promise<string> {
@@ -87,14 +93,12 @@ export class NetlifyBlobsStorageProvider implements StorageProvider {
   async healthCheck(): Promise<{ ok: boolean; latencyMs: number; message?: string }> {
     const start = Date.now();
     try {
-      const url = `https://api.netlify.com/api/v1/blobs/${encodeURIComponent(this.siteId)}/${this.storeName}`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${this.authToken}` },
-      });
+      const store = await this.openStore();
+      await store.list();
       return {
-        ok: res.ok,
+        ok: true,
         latencyMs: Date.now() - start,
-        message: res.ok ? undefined : `HTTP ${res.status}`,
+        message: "Connected to Netlify Blobs store successfully.",
       };
     } catch (err) {
       return {

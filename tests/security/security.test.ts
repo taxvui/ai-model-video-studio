@@ -55,6 +55,18 @@ describe("Security Controls", () => {
     expect(safe.kling.configured).toBe(true);
   });
 
+  it("does not crash with 500 in production when AUTH_SECRET is unset, using 256-bit ephemeral secret", async () => {
+    const prevSecret = process.env.AUTH_SECRET;
+    delete process.env.AUTH_SECRET;
+    try {
+      const ctx = await getRuntimeContext({ APP_ENV: "production" });
+      expect(ctx.env.authSecret).toHaveLength(64);
+      expect(ctx.env.authSecretConfigured).toBe(false);
+    } finally {
+      if (prevSecret !== undefined) process.env.AUTH_SECRET = prevSecret;
+    }
+  });
+
   it("enforces DB-backed rate limits", async () => {
     const db = await createSqliteLocalProvider(":memory:");
     const r1 = await checkRateLimit(db, "test", "u1", 2, 60_000);
