@@ -1,6 +1,6 @@
 # AI Model & Video Studio
 
-**AI Model & Video Studio** là ứng dụng web full-stack sản xuất hình ảnh người mẫu và video quảng cáo thương mại, kết hợp **Google Gemini Interactions API (`@google/genai`)** để tạo ảnh người mẫu & tổng hợp kịch bản quảng cáo có cấu trúc, cùng **Kling AI Open Platform REST API** để dựng video chất lượng cao qua hàng đợi bất đồng bộ.
+**AI Model & Video Studio** là ứng dụng web full-stack sản xuất hình ảnh người mẫu và video quảng cáo thương mại, kết hợp **Google Gemini API (`@google/genai` — định tuyến tự động GenerateContent API & Interactions API theo từng model)** để tạo ảnh người mẫu & tổng hợp kịch bản quảng cáo có cấu trúc, cùng **Kling AI Open Platform REST API** để dựng video, hiệu ứng (Effects Templates) và Storyreel tới 60 giây qua hàng đợi bất đồng bộ.
 
 Hệ thống tích hợp sẵn danh mục **RuiC-PoseAtlas** (**3.194 mẫu**: `288` tư thế 5 góc nhìn, `1.407` trang phục, `893` khuôn mặt chính diện và `606` mẫu styling), hỗ trợ giao diện song ngữ **Tiếng Việt (mặc định) / English**, **Dark / Light mode**, và thiết kế theo kiến trúc **Adapter đa nền tảng** chạy nguyên bản trên **Cloudflare Workers + D1 + R2**, **Vercel**, **Netlify**, hoặc **VPS Node.js**.
 
@@ -23,6 +23,7 @@ Hệ thống tích hợp sẵn danh mục **RuiC-PoseAtlas** (**3.194 mẫu**: `
 | [🔌 API Reference (`docs/API_REFERENCE.md`)](./docs/API_REFERENCE.md) | Đặc tả toàn bộ REST API endpoints của hệ thống. |
 | [💰 Kiểm soát Chi phí (`docs/COST_CONTROL.md`)](./docs/COST_CONTROL.md) | Concurrency caps, hộp thoại xác nhận batch, idempotency và rate limiting. |
 | [🛠️ Khắc phục Sự cố (`docs/TROUBLESHOOTING.md`)](./docs/TROUBLESHOOTING.md) | Chẩn đoán và xử lý các lỗi thường gặp. |
+| **[🛡️ Báo cáo Production Audit (`docs/PRODUCTION_AUDIT_REPORT.md`)](./docs/PRODUCTION_AUDIT_REPORT.md)** | Kết quả kiểm toán toàn diện, lỗi đã khắc phục, ma trận kiểm thử, giới hạn nền tảng và checklist nghiệm thu Production. |
 
 ---
 
@@ -141,9 +142,12 @@ npm run dev
 | `npm run build:cloudflare` | Build bundle Cloudflare Workers qua `vinext` & `@cloudflare/vite-plugin`. |
 | `npm run lint` | Kiểm tra chất lượng mã nguồn với ESLint 9. |
 | `npm run typecheck` | Sinh route types và kiểm tra kiểu tĩnh TypeScript (`tsc --noEmit`). |
-| `npm run test` | Chạy toàn bộ bộ kiểm thử tự động (Unit, Adapter, Integration, Security, UI). |
+| `npm run test` | Chạy toàn bộ bộ kiểm thử tự động Vitest (Unit, Adapter, Integration, Security, UI). |
 | `npm run test:adapters` | Chỉ chạy bộ kiểm thử các Provider Adapters (Gemini, Kling, DB, Storage). |
-| `npm run deploy:check` | Kiểm tra rò rỉ secret, cô lập runtime Workers và xác nhận build đa nền tảng. |
+| `npm run test:e2e` | Chạy kiểm thử trình duyệt Chromium thực tế với Playwright E2E (mock API an toàn). |
+| `npm run deploy:check` | Kiểm tra rò rỉ secret, cô lập runtime Workers, migrations và xác nhận build đa nền tảng. |
+| `npm run preflight:cloudflare` | Kiểm tra nghiêm ngặt trước khi deploy Cloudflare (từ chối nếu `database_id` D1 còn placeholder). |
+| `npm run deploy:cloudflare` | Chạy preflight nghiêm ngặt + deploy lên Cloudflare Workers. |
 | `npm run db:migrate` | Áp dụng schema SQL vào Local SQLite hoặc PostgreSQL (`DATABASE_URL`). |
 | `npm run atlas:import` | Tải và nạp metadata gốc `poses.json`, `costumes.json`, `faces.json` từ `RuiC-PoseAtlas`. |
 | `npm run atlas:audit` | Kiểm toán trạng thái file ảnh đã mirror và xuất báo cáo JSON. |

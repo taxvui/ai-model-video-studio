@@ -32,6 +32,20 @@ export async function getDatabaseProvider(ctx: RuntimeContext): Promise<Database
     );
   }
 
+  const isEphemeralServerless = Boolean(
+    typeof process !== "undefined" &&
+      process.env &&
+      (process.env.VERCEL ||
+        process.env.NETLIFY ||
+        process.env.CF_PAGES ||
+        process.env.AWS_LAMBDA_FUNCTION_NAME)
+  );
+  if (ctx.env.appEnv === "production" && isEphemeralServerless) {
+    throw new Error(
+      "sqlite-local database cannot be used in production serverless environments (Vercel/Netlify/Cloudflare). Configure DATABASE_URL (PostgreSQL) or Cloudflare D1 binding (DB)."
+    );
+  }
+
   if (!cachedNodeSqliteProvider) {
     const { createSqliteLocalProvider } = await import("./sqlite-local-provider");
     cachedNodeSqliteProvider = await createSqliteLocalProvider();

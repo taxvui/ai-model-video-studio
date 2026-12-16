@@ -1,4 +1,9 @@
-import { getKlingEffectTemplate } from "./kling-effects";
+import {
+  getKlingEffectsCatalogStats,
+  getKlingEffectTemplate,
+} from "./kling-effects";
+
+export type GeminiApiSurface = "generate_content" | "interactions";
 
 export type ImageAspectRatio = "1:1" | "9:16" | "16:9" | "4:3" | "3:4" | "3:2" | "21:9";
 export type ImageResolution = "Auto" | "1K" | "2K" | "4K" | "8K";
@@ -9,6 +14,8 @@ export type VideoDuration = number; // Supports 3..60 seconds (single-pass up to
 export type VideoMode = "image2video" | "omni" | "text2video" | "effects";
 
 export const MAX_TOTAL_VIDEO_DURATION_SECONDS = 60;
+export const KLING_EFFECT_CLIP_DURATION_SECONDS = 5;
+export const MAX_VIDEO_SUBTASKS_PER_JOB = 16;
 export const QUICK_VIDEO_DURATION_PRESETS = [5, 10, 15, 20, 30, 45, 60] as const;
 
 export const KLING_EXTENDED_DURATIONS: number[] = [
@@ -110,7 +117,12 @@ export interface ImageModelCapability {
   id: string;
   displayName: string;
   provider: "gemini";
+  primaryApi: GeminiApiSurface;
   apiVersion: "v1" | "v1beta";
+  supportsGenerateContent: boolean;
+  supportsInteractions: boolean;
+  supportsImageOutput: true;
+  supportsStructuredJson: false;
   supportedAspectRatios: ImageAspectRatio[];
   supportedResolutions: ImageResolution[];
   supports8K: boolean;
@@ -123,12 +135,29 @@ export interface ImageModelCapability {
   notesEn: string;
 }
 
+export interface TextModelCapability {
+  id: string;
+  displayName: string;
+  provider: "gemini";
+  primaryApi: GeminiApiSurface;
+  apiVersion: "v1" | "v1beta";
+  supportsGenerateContent: boolean;
+  supportsInteractions: boolean;
+  supportsImageOutput: false;
+  supportsStructuredJson: boolean;
+}
+
 export const IMAGE_MODEL_CAPABILITIES: Record<string, ImageModelCapability> = {
   "gemini-3-pro-image": {
     id: "gemini-3-pro-image",
     displayName: "Gemini 3 Pro Image (Nano Banana Pro)",
     provider: "gemini",
-    apiVersion: "v1",
+    primaryApi: "generate_content",
+    apiVersion: "v1beta",
+    supportsGenerateContent: true,
+    supportsInteractions: false,
+    supportsImageOutput: true,
+    supportsStructuredJson: false,
     supportedAspectRatios: ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"],
     supportedResolutions: ["Auto", "1K", "2K", "4K"],
     supports8K: false,
@@ -138,15 +167,20 @@ export const IMAGE_MODEL_CAPABILITIES: Record<string, ImageModelCapability> = {
     supportsPngOutput: false,
     estimatedCostPerImageUsd: { Auto: 0.04, "1K": 0.04, "2K": 0.06, "4K": 0.12, "8K": 0 },
     notesVi:
-      "Hỗ trợ tối đa 14 ảnh tham chiếu (5 ảnh độ trung thực cao) và độ phân giải gốc tới 4K. 8K không khả dụng trên model này.",
+      "Sử dụng GenerateContent API chính thức: hỗ trợ tối đa 14 ảnh tham chiếu (5 ảnh độ trung thực cao) và độ phân giải gốc tới 4K.",
     notesEn:
-      "Supports up to 14 reference images (5 high-fidelity) and native resolution up to 4K. 8K is not available on this model.",
+      "Routed via official GenerateContent API: supports up to 14 reference images (5 high-fidelity) and native resolution up to 4K.",
   },
   "gemini-nano-banana-3": {
     id: "gemini-nano-banana-3",
     displayName: "Gemini Nano Banana 3 (Paid 8K)",
     provider: "gemini",
+    primaryApi: "interactions",
     apiVersion: "v1beta",
+    supportsGenerateContent: false,
+    supportsInteractions: true,
+    supportsImageOutput: true,
+    supportsStructuredJson: false,
     supportedAspectRatios: ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"],
     supportedResolutions: ["Auto", "1K", "2K", "4K", "8K"],
     supports8K: true,
@@ -156,31 +190,41 @@ export const IMAGE_MODEL_CAPABILITIES: Record<string, ImageModelCapability> = {
     supportsPngOutput: true,
     estimatedCostPerImageUsd: { Auto: 0.05, "1K": 0.05, "2K": 0.08, "4K": 0.14, "8K": 0.28 },
     notesVi:
-      "Hỗ trợ độ phân giải gốc tới 8K và PNG lossless qua v1beta (yêu cầu tài khoản Gemini trả phí).",
+      "Sử dụng Interactions API (v1beta): hỗ trợ độ phân giải gốc tới 8K và PNG lossless (yêu cầu tài khoản Gemini trả phí).",
     notesEn:
-      "Supports native resolution up to 8K and lossless PNG via v1beta (paid Gemini tier required).",
+      "Routed via Interactions API (v1beta): supports native resolution up to 8K and lossless PNG (paid Gemini tier required).",
   },
   "gemini-nano-banana-2.1": {
     id: "gemini-nano-banana-2.1",
     displayName: "Gemini Nano Banana 2.1",
     provider: "gemini",
+    primaryApi: "interactions",
     apiVersion: "v1",
+    supportsGenerateContent: true,
+    supportsInteractions: true,
+    supportsImageOutput: true,
+    supportsStructuredJson: false,
     supportedAspectRatios: ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"],
     supportedResolutions: ["Auto", "1K", "2K", "4K"],
     supports8K: false,
-    maxReferenceImages: 10,
+    maxReferenceImages: 14,
     maxHighFidelityRefs: 4,
     supportsMultiImageInSingleRequest: false,
     supportsPngOutput: false,
     estimatedCostPerImageUsd: { Auto: 0.03, "1K": 0.03, "2K": 0.05, "4K": 0.09, "8K": 0 },
-    notesVi: "Tốc độ cao, tối đa 4K và 4 nhân vật tham chiếu nhất quán.",
-    notesEn: "High efficiency, up to 4K and 4 consistent character references.",
+    notesVi: "Sử dụng Interactions API (v1): tốc độ cao, tối đa 14 ảnh tham chiếu (4 nhân vật nhất quán) và độ phân giải 4K.",
+    notesEn: "Routed via Interactions API (v1): high efficiency, up to 14 reference images (4 consistent characters) and 4K.",
   },
   "gemini-3.1-flash-lite-image": {
     id: "gemini-3.1-flash-lite-image",
-    displayName: "Gemini 3.1 Flash Lite Image",
+    displayName: "Gemini 3.1 Flash Lite Image (Nano Banana 2 Lite)",
     provider: "gemini",
+    primaryApi: "interactions",
     apiVersion: "v1",
+    supportsGenerateContent: true,
+    supportsInteractions: true,
+    supportsImageOutput: true,
+    supportsStructuredJson: false,
     supportedAspectRatios: ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"],
     supportedResolutions: ["Auto", "1K", "2K"],
     supports8K: false,
@@ -189,10 +233,152 @@ export const IMAGE_MODEL_CAPABILITIES: Record<string, ImageModelCapability> = {
     supportsMultiImageInSingleRequest: false,
     supportsPngOutput: false,
     estimatedCostPerImageUsd: { Auto: 0.015, "1K": 0.015, "2K": 0.025, "4K": 0, "8K": 0 },
-    notesVi: "Phác thảo cực nhanh, tiết kiệm chi phí, tối đa 2K.",
-    notesEn: "Ultra-fast cost-efficient drafts, up to 2K.",
+    notesVi: "Sử dụng Interactions API (v1): phác thảo cực nhanh, tiết kiệm chi phí, tối đa 2K.",
+    notesEn: "Routed via Interactions API (v1): ultra-fast cost-efficient drafts, up to 2K.",
   },
 };
+
+export const TEXT_MODEL_CAPABILITIES: Record<string, TextModelCapability> = {
+  "gemini-3.1-flash-lite": {
+    id: "gemini-3.1-flash-lite",
+    displayName: "Gemini 3.1 Flash-Lite",
+    provider: "gemini",
+    primaryApi: "interactions",
+    apiVersion: "v1",
+    supportsGenerateContent: true,
+    supportsInteractions: true,
+    supportsImageOutput: false,
+    supportsStructuredJson: true,
+  },
+  "gemini-3.5-flash-lite": {
+    id: "gemini-3.5-flash-lite",
+    displayName: "Gemini 3.5 Flash-Lite",
+    provider: "gemini",
+    primaryApi: "interactions",
+    apiVersion: "v1",
+    supportsGenerateContent: true,
+    supportsInteractions: true,
+    supportsImageOutput: false,
+    supportsStructuredJson: true,
+  },
+  "gemini-4-hydrogen": {
+    id: "gemini-4-hydrogen",
+    displayName: "Gemini 4 Hydrogen",
+    provider: "gemini",
+    primaryApi: "interactions",
+    apiVersion: "v1",
+    supportsGenerateContent: true,
+    supportsInteractions: true,
+    supportsImageOutput: false,
+    supportsStructuredJson: true,
+  },
+  "gemini-4-neon": {
+    id: "gemini-4-neon",
+    displayName: "Gemini 4 Neon",
+    provider: "gemini",
+    primaryApi: "interactions",
+    apiVersion: "v1",
+    supportsGenerateContent: true,
+    supportsInteractions: true,
+    supportsImageOutput: false,
+    supportsStructuredJson: true,
+  },
+  "gemini-4-carbon": {
+    id: "gemini-4-carbon",
+    displayName: "Gemini 4 Carbon",
+    provider: "gemini",
+    primaryApi: "interactions",
+    apiVersion: "v1",
+    supportsGenerateContent: true,
+    supportsInteractions: true,
+    supportsImageOutput: false,
+    supportsStructuredJson: true,
+  },
+};
+
+export interface ResolvedGeminiModelRouting {
+  id: string;
+  isKnownModel: boolean;
+  primaryApi: GeminiApiSurface;
+  apiVersion: "v1" | "v1beta";
+  supportsGenerateContent: boolean;
+  supportsInteractions: boolean;
+  supportsImageOutput: boolean;
+  supportsStructuredJson: boolean;
+}
+
+export function resolveGeminiModelRouting(modelId: string): ResolvedGeminiModelRouting {
+  const cleanId = modelId.trim().replace(/^models\//, "");
+  const imgCap = IMAGE_MODEL_CAPABILITIES[cleanId];
+  if (imgCap) {
+    return {
+      id: cleanId,
+      isKnownModel: true,
+      primaryApi: imgCap.primaryApi,
+      apiVersion: imgCap.apiVersion,
+      supportsGenerateContent: imgCap.supportsGenerateContent,
+      supportsInteractions: imgCap.supportsInteractions,
+      supportsImageOutput: true,
+      supportsStructuredJson: false,
+    };
+  }
+
+  const txtCap = TEXT_MODEL_CAPABILITIES[cleanId];
+  if (txtCap) {
+    return {
+      id: cleanId,
+      isKnownModel: true,
+      primaryApi: txtCap.primaryApi,
+      apiVersion: txtCap.apiVersion,
+      supportsGenerateContent: txtCap.supportsGenerateContent,
+      supportsInteractions: txtCap.supportsInteractions,
+      supportsImageOutput: false,
+      supportsStructuredJson: txtCap.supportsStructuredJson,
+    };
+  }
+
+  // Known Interactions-capable image model variants (e.g. gemini-3.1-flash-image)
+  if (cleanId === "gemini-3.1-flash-image" || cleanId.startsWith("gemini-nano-banana-")) {
+    const isV3 = cleanId.startsWith("gemini-nano-banana-3");
+    return {
+      id: cleanId,
+      isKnownModel: false,
+      primaryApi: "interactions",
+      apiVersion: isV3 ? "v1beta" : "v1",
+      supportsGenerateContent: !isV3,
+      supportsInteractions: true,
+      supportsImageOutput: true,
+      supportsStructuredJson: false,
+    };
+  }
+
+  // Other image models (e.g. gemini-3-pro-image-preview, gemini-2.5-flash-image) -> GenerateContent API on v1beta
+  if (cleanId.includes("image") || cleanId.includes("banana") || cleanId.includes("imagen")) {
+    return {
+      id: cleanId,
+      isKnownModel: false,
+      primaryApi: "generate_content",
+      apiVersion: "v1beta",
+      supportsGenerateContent: true,
+      supportsInteractions: false,
+      supportsImageOutput: true,
+      supportsStructuredJson: false,
+    };
+  }
+
+  // Unknown text models: if Gemini 3.x / 4.x / Gemma 4 -> Interactions API; otherwise GenerateContent API
+  const supportsInteractions = /^(gemini-(3\.[15678]|4-)|gemma-4-)/.test(cleanId);
+  return {
+    id: cleanId,
+    isKnownModel: false,
+    primaryApi: supportsInteractions ? "interactions" : "generate_content",
+    apiVersion: supportsInteractions ? "v1" : "v1beta",
+    supportsGenerateContent: true,
+    supportsInteractions,
+    supportsImageOutput: false,
+    supportsStructuredJson: true,
+  };
+}
 
 export type KlingApiProtocol = "modern" | "legacy_v1" | "effects";
 
@@ -254,10 +440,8 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     supportsMultiVideoInSingleRequest: false,
     allowedPayloadFields: ["contents", "prompt", "settings", "options"],
     estimatedCostPerSecondUsd: { "480p": 0.03, "720p": 0.05, "1080p": 0.09, "4k": 0.16 },
-    notesVi:
-      "Thế hệ mới nhất: render liền mạch tới 45 giây chỉ trong 1 pass (hoặc nối cảnh 60 giây), hỗ trợ 480p Draft & 1080p, First/Last Frame, âm thanh gốc & kết hợp 228 mẫu hiệu ứng.",
-    notesEn:
-      "Latest preview: up to 45s in a single native pass (or 60s multi-act sequence), 480p Draft & 1080p, First/Last Frame, native audio & 228 effect templates.",
+    notesVi: `Thế hệ mới nhất: render liền mạch tới 45 giây chỉ trong 1 pass (hoặc nối cảnh 60 giây), hỗ trợ 480p Draft & 1080p, First/Last Frame, âm thanh gốc & kết hợp ${getKlingEffectsCatalogStats().activeCount} mẫu hiệu ứng.`,
+    notesEn: `Latest preview: up to 45s in a single native pass (or 60s multi-act sequence), 480p Draft & 1080p, First/Last Frame, native audio & ${getKlingEffectsCatalogStats().activeCount} effect templates.`,
   },
   "kling-4.0": {
     id: "kling-4.0",
@@ -284,10 +468,8 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     supportsMultiVideoInSingleRequest: false,
     allowedPayloadFields: ["contents", "prompt", "settings", "options"],
     estimatedCostPerSecondUsd: { "480p": 0.04, "720p": 0.05, "1080p": 0.08, "4k": 0.16 },
-    notesVi:
-      "Flagship Kling 4.0: 3–30 giây gốc/pass (mở rộng nối cảnh 60 giây), 720p/1080p/4K + 10-bit HDR, Multi-Keyframes (First/Middle/Last), Omni đa ảnh tham chiếu & 228 mẫu hiệu ứng.",
-    notesEn:
-      "Flagship Kling 4.0: 3–30s native per pass (up to 60s extended sequence), 720p/1080p/4K + 10-bit HDR, First/Middle/Last keyframes, Omni multi-reference & 228 effect templates.",
+    notesVi: `Flagship Kling 4.0: 3–30 giây gốc/pass (mở rộng nối cảnh 60 giây), 720p/1080p/4K + 10-bit HDR, Multi-Keyframes (First/Middle/Last), Omni đa ảnh tham chiếu & ${getKlingEffectsCatalogStats().activeCount} mẫu hiệu ứng.`,
+    notesEn: `Flagship Kling 4.0: 3–30s native per pass (up to 60s extended sequence), 720p/1080p/4K + 10-bit HDR, First/Middle/Last keyframes, Omni multi-reference & ${getKlingEffectsCatalogStats().activeCount} effect templates.`,
   },
   "kling-4.0-flash": {
     id: "kling-4.0-flash",
@@ -572,13 +754,20 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
 };
 
 export function getImageModelCapability(modelId: string): ImageModelCapability {
-  return (
-    IMAGE_MODEL_CAPABILITIES[modelId] ?? {
-      ...IMAGE_MODEL_CAPABILITIES["gemini-3-pro-image"],
-      id: modelId,
-      displayName: modelId,
-    }
-  );
+  const cleanId = modelId.trim().replace(/^models\//, "");
+  const known = IMAGE_MODEL_CAPABILITIES[cleanId];
+  if (known) return known;
+
+  const routing = resolveGeminiModelRouting(cleanId);
+  return {
+    ...IMAGE_MODEL_CAPABILITIES["gemini-3-pro-image"],
+    id: cleanId,
+    displayName: cleanId,
+    primaryApi: routing.primaryApi,
+    apiVersion: routing.apiVersion,
+    supportsGenerateContent: routing.supportsGenerateContent,
+    supportsInteractions: routing.supportsInteractions,
+  };
 }
 
 export function getVideoModelCapability(modelId: string): VideoModelCapability {
@@ -611,17 +800,38 @@ export function clampToSupportedVideoDuration(
 
 /**
  * Clamps the user's total requested video duration (3..60s), snapping discrete
- * 5s/10s models (like Kling 2.6 / 2.5 Turbo) to exact achievable totals.
+ * 5s/10s models (like Kling 2.6 / 2.5 Turbo) or 5s Effect sequences to exact achievable totals.
  */
 export function clampTotalVideoDuration(
   requestedSeconds: number | undefined,
-  modelId: string
+  modelId: string,
+  mode?: VideoMode,
+  effectScenesCount = 1
 ): number {
-  const cap = getVideoModelCapability(modelId);
   const numeric =
     typeof requestedSeconds === "number" && Number.isFinite(requestedSeconds)
       ? Math.round(requestedSeconds)
       : 10;
+
+  if (mode === "effects") {
+    const minByEffects = Math.min(
+      MAX_TOTAL_VIDEO_DURATION_SECONDS,
+      Math.max(1, effectScenesCount) * KLING_EFFECT_CLIP_DURATION_SECONDS
+    );
+    const snappedFive =
+      Math.round(
+        Math.max(
+          minByEffects,
+          Math.min(MAX_TOTAL_VIDEO_DURATION_SECONDS, numeric)
+        ) / KLING_EFFECT_CLIP_DURATION_SECONDS
+      ) * KLING_EFFECT_CLIP_DURATION_SECONDS;
+    return Math.min(
+      MAX_TOTAL_VIDEO_DURATION_SECONDS,
+      Math.max(KLING_EFFECT_CLIP_DURATION_SECONDS, snappedFive)
+    );
+  }
+
+  const cap = getVideoModelCapability(modelId);
   const bounded = Math.max(
     cap.minSinglePassDuration,
     Math.min(cap.maxTotalDuration || MAX_TOTAL_VIDEO_DURATION_SECONDS, numeric)
@@ -648,13 +858,43 @@ export interface PlannedVideoSegment {
   effectScene?: string;
   effectTitle?: string;
   effectInputType?: "single" | "dual";
+  effectRepeatPass?: number;
+  effectRepeatTotal?: number;
   promptSuffix: string;
   label: string;
 }
 
+export interface PlannedVideoSubtaskItem extends PlannedVideoSegment {
+  variationIndex: number;
+  itemIndex: number;
+}
+
+export interface VideoPlanCostEstimate {
+  /** Null when the plan contains only Effect Templates (whose unit cost varies per template & Kling package) */
+  estimatedCostUsd: number | null;
+  modelGenerationCostUsd: number;
+  modelGenerationSeconds: number;
+  effectTaskCount: number;
+  totalSubtasks: number;
+  pricingKnown: boolean;
+  hasUnpricedEffects: boolean;
+}
+
+export interface VerifiedVideoRenderPlan {
+  segmentsPerVariation: PlannedVideoSegment[];
+  itemPlans: PlannedVideoSubtaskItem[];
+  plannedDurationPerVariationSeconds: number;
+  totalSubtasks: number;
+  outputCount: number;
+  repeatsEffects: boolean;
+  maxAllowedVariationsForSegments: number;
+  cost: VideoPlanCostEstimate;
+}
+
 /**
  * Plans one or multiple coherent segments up to 60 seconds, optionally combining
- * Kling Video Effect Templates (from the 228-template catalog) with Kling 4.0 / 4.5 / 3.0 / Omni generation acts.
+ * Kling Video Effect Templates with Kling 4.0 / 4.5 / 3.0 / Omni generation acts.
+ * Used identically on BOTH frontend preview and backend verified job planning.
  */
 export function planVideoSequenceSegments(params: {
   model: string;
@@ -664,6 +904,7 @@ export function planVideoSequenceSegments(params: {
   combineEffectsWithModel?: boolean;
 }): PlannedVideoSegment[] {
   const cap = getVideoModelCapability(params.model);
+  const catalogStats = getKlingEffectsCatalogStats();
   const cleanEffects = (params.effectScenes ?? [])
     .map((s) => s.trim())
     .filter(Boolean)
@@ -671,29 +912,60 @@ export function planVideoSequenceSegments(params: {
 
   const rawSegments: Array<Omit<PlannedVideoSegment, "segmentIndex" | "totalSegments">> = [];
 
-  // 1. Pure Effects Mode: stack 1..12 Effect Templates (each ~5s, up to 60s total)
+  // 1. Pure Effects Mode: stack 1..12 Effect Templates (each 5s, up to 60s total).
+  // Respects totalDurationSeconds explicitly: e.g. 1 effect + 60s => 12 verified 5s tasks.
   if (params.mode === "effects") {
-    const scenes = cleanEffects.length > 0 ? cleanEffects : ["studio_look"];
+    const scenes =
+      cleanEffects.length > 0
+        ? cleanEffects
+        : [catalogStats.defaultRecommendedScene];
+    const effectiveDuration = clampTotalVideoDuration(
+      params.totalDurationSeconds,
+      params.model,
+      "effects",
+      scenes.length
+    );
     const targetCount = Math.min(
       12,
-      Math.max(scenes.length, Math.round(Math.min(60, Math.max(5, params.totalDurationSeconds)) / 5))
+      Math.max(
+        scenes.length,
+        Math.round(effectiveDuration / KLING_EFFECT_CLIP_DURATION_SECONDS)
+      )
     );
     const chosen =
       scenes.length >= targetCount
         ? scenes.slice(0, targetCount)
-        : Array.from({ length: targetCount }, (_, i) => scenes[i % scenes.length]);
+        : Array.from(
+            { length: targetCount },
+            (_, i) => scenes[i % scenes.length]
+          );
+
+    // Count how many times each scene repeats so labels explicitly disclose repetition
+    const totalByScene = new Map<string, number>();
+    for (const sc of chosen) {
+      totalByScene.set(sc, (totalByScene.get(sc) ?? 0) + 1);
+    }
+    const seenByScene = new Map<string, number>();
 
     chosen.forEach((scene, idx) => {
       const tpl = getKlingEffectTemplate(scene);
+      const passNum = (seenByScene.get(scene) ?? 0) + 1;
+      seenByScene.set(scene, passNum);
+      const passTotal = totalByScene.get(scene) ?? 1;
+      const repeatNote =
+        passTotal > 1 ? ` [Pass ${passNum}/${passTotal}]` : "";
+
       rawSegments.push({
         segmentKind: "effect_template",
         mode: "effects",
-        durationSeconds: 5,
+        durationSeconds: KLING_EFFECT_CLIP_DURATION_SECONDS,
         effectScene: scene,
         effectTitle: tpl?.title ?? scene,
         effectInputType: tpl?.inputType ?? "single",
+        effectRepeatPass: passNum,
+        effectRepeatTotal: passTotal,
         promptSuffix: "",
-        label: `Effect #${idx + 1}: ${tpl?.title ?? scene} (5s)`,
+        label: `Effect #${idx + 1}/${chosen.length}: ${tpl?.title ?? scene}${repeatNote} (${KLING_EFFECT_CLIP_DURATION_SECONDS}s)`,
       });
     });
 
@@ -705,14 +977,25 @@ export function planVideoSequenceSegments(params: {
   }
 
   // 2. Optional Combined Effect Templates (Intro/Transition hooks) + Model/Omni Video Acts up to 60s
-  let remainingDuration = clampTotalVideoDuration(params.totalDurationSeconds, params.model);
+  let remainingDuration = clampTotalVideoDuration(
+    params.totalDurationSeconds,
+    params.model,
+    params.mode
+  );
   if (params.combineEffectsWithModel && cleanEffects.length > 0) {
     const maxEffectsAllowed = Math.min(
       cleanEffects.length,
-      Math.max(1, Math.floor((remainingDuration - cap.minSinglePassDuration) / 5))
+      Math.max(
+        1,
+        Math.floor(
+          (remainingDuration - cap.minSinglePassDuration) /
+            KLING_EFFECT_CLIP_DURATION_SECONDS
+        )
+      )
     );
     const activeEffects =
-      remainingDuration >= 5 + cap.minSinglePassDuration
+      remainingDuration >=
+      KLING_EFFECT_CLIP_DURATION_SECONDS + cap.minSinglePassDuration
         ? cleanEffects.slice(0, maxEffectsAllowed)
         : [];
 
@@ -721,14 +1004,14 @@ export function planVideoSequenceSegments(params: {
       rawSegments.push({
         segmentKind: "effect_template",
         mode: "effects",
-        durationSeconds: 5,
+        durationSeconds: KLING_EFFECT_CLIP_DURATION_SECONDS,
         effectScene: scene,
         effectTitle: tpl?.title ?? scene,
         effectInputType: tpl?.inputType ?? "single",
         promptSuffix: "",
-        label: `Effect Hook: ${tpl?.title ?? scene} (5s)`,
+        label: `Effect Hook: ${tpl?.title ?? scene} (${KLING_EFFECT_CLIP_DURATION_SECONDS}s)`,
       });
-      remainingDuration -= 5;
+      remainingDuration -= KLING_EFFECT_CLIP_DURATION_SECONDS;
     }
   }
 
@@ -758,9 +1041,9 @@ export function planVideoSequenceSegments(params: {
         promptSuffix =
           "[Narrative Act 1 — Opening Establish & Visual Hook: smooth continuous motion, establish model presence, outfit drape, and product reveal with natural momentum leading into the next scene.]";
       } else if (actIdx === totalActs - 1) {
-        promptSuffix = `[Narrative Act ${actIdx + 1}/${totalActs} — Hero Product Close-Up & Confident Commercial Finale: seamless continuation of lighting, character identity, and outfit; end on a poised, memorable hero pose.]`;
+        promptSuffix = `[Narrative Act ${actIdx + 1}/${totalActs} — Hero Product Close-Up & Confident Commercial Finale: maintain consistent lighting, character identity, and outfit; end on a poised, memorable hero pose.]`;
       } else {
-        promptSuffix = `[Narrative Act ${actIdx + 1}/${totalActs} — Dynamic Mid-Sequence Progression: maintain identical model identity, outfit, and lighting continuity with fluid editorial camera movement.]`;
+        promptSuffix = `[Narrative Act ${actIdx + 1}/${totalActs} — Dynamic Mid-Sequence Progression: maintain consistent model identity, outfit, and lighting with fluid editorial camera movement.]`;
       }
     }
     rawSegments.push({
@@ -782,6 +1065,117 @@ export function planVideoSequenceSegments(params: {
   }));
 }
 
+export function estimateVideoPlanCost(params: {
+  model: string;
+  resolution: VideoResolution;
+  itemPlans: Array<{
+    segmentKind: "effect_template" | "model_generation";
+    durationSeconds: number;
+  }>;
+}): VideoPlanCostEstimate {
+  const cap = getVideoModelCapability(params.model);
+  const perSec =
+    cap.estimatedCostPerSecondUsd[params.resolution] ||
+    cap.estimatedCostPerSecondUsd["1080p"] ||
+    cap.estimatedCostPerSecondUsd["720p"] ||
+    0.05;
+
+  let modelGenerationSeconds = 0;
+  let effectTaskCount = 0;
+  for (const item of params.itemPlans) {
+    if (item.segmentKind === "effect_template") {
+      effectTaskCount += 1;
+    } else {
+      modelGenerationSeconds += item.durationSeconds;
+    }
+  }
+
+  const modelGenerationCostUsd = Number(
+    (perSec * modelGenerationSeconds).toFixed(4)
+  );
+  const hasUnpricedEffects = effectTaskCount > 0;
+  const pricingKnown = !hasUnpricedEffects;
+  const estimatedCostUsd =
+    modelGenerationSeconds > 0 ? modelGenerationCostUsd : null;
+
+  return {
+    estimatedCostUsd,
+    modelGenerationCostUsd,
+    modelGenerationSeconds,
+    effectTaskCount,
+    totalSubtasks: params.itemPlans.length,
+    pricingKnown,
+    hasUnpricedEffects,
+  };
+}
+
+/**
+ * Builds an authoritative, non-truncated execution plan across `outputCount` variations.
+ * Never silently truncates tasks; callers validate `totalSubtasks <= maxSubtasksPerJob`.
+ */
+export function buildVerifiedVideoRenderPlan(params: {
+  model: string;
+  mode: VideoMode;
+  resolution: VideoResolution;
+  totalDurationSeconds: number;
+  outputCount: number;
+  effectScenes?: string[];
+  combineEffectsWithModel?: boolean;
+  maxSubtasksPerJob?: number;
+}): VerifiedVideoRenderPlan {
+  const maxSubtasks = params.maxSubtasksPerJob ?? MAX_VIDEO_SUBTASKS_PER_JOB;
+  const safeCount = Math.max(1, Math.round(params.outputCount));
+  const segmentsPerVariation = planVideoSequenceSegments({
+    model: params.model,
+    mode: params.mode,
+    totalDurationSeconds: params.totalDurationSeconds,
+    effectScenes: params.effectScenes,
+    combineEffectsWithModel:
+      params.mode !== "effects" && Boolean(params.combineEffectsWithModel),
+  });
+
+  const itemPlans: PlannedVideoSubtaskItem[] = [];
+  for (let v = 0; v < safeCount; v += 1) {
+    for (const seg of segmentsPerVariation) {
+      const varPrefix = safeCount > 1 ? `Var #${v + 1} · ` : "";
+      itemPlans.push({
+        ...seg,
+        label: `${varPrefix}${seg.label}`,
+        variationIndex: v,
+        itemIndex: itemPlans.length,
+      });
+    }
+  }
+
+  const plannedDurationPerVariationSeconds = segmentsPerVariation.reduce(
+    (sum, s) => sum + s.durationSeconds,
+    0
+  );
+  const repeatsEffects = segmentsPerVariation.some(
+    (s) => (s.effectRepeatTotal ?? 1) > 1
+  );
+  const maxAllowedVariationsForSegments = Math.max(
+    1,
+    Math.floor(maxSubtasks / Math.max(1, segmentsPerVariation.length))
+  );
+  const cost = estimateVideoPlanCost({
+    model: params.model,
+    resolution: params.resolution,
+    itemPlans,
+  });
+
+  return {
+    segmentsPerVariation,
+    itemPlans,
+    plannedDurationPerVariationSeconds,
+    totalSubtasks: itemPlans.length,
+    outputCount: safeCount,
+    repeatsEffects,
+    maxAllowedVariationsForSegments,
+    cost,
+  };
+}
+
 export function validateImageJobCapabilities(params: {
   model: string;
   aspectRatio: ImageAspectRatio;
@@ -790,9 +1184,15 @@ export function validateImageJobCapabilities(params: {
   referenceImageCount: number;
   maxImageCountLimit: number;
 }): { ok: boolean; errors: string[] } {
+  const routing = resolveGeminiModelRouting(params.model);
   const cap = getImageModelCapability(params.model);
   const errors: string[] = [];
 
+  if (!routing.supportsImageOutput) {
+    errors.push(
+      `Model ${params.model} is a text-only model and does not support image generation.`
+    );
+  }
   if (!cap.supportedAspectRatios.includes(params.aspectRatio)) {
     errors.push(`Aspect ratio ${params.aspectRatio} is not supported by ${cap.id}`);
   }
@@ -821,36 +1221,95 @@ export function validateVideoJobCapabilities(params: {
   durationSeconds: VideoDuration;
   outputCount: number;
   maxVideoCountLimit: number;
+  maxSubtasksLimit?: number;
   nativeAudio?: boolean;
   multiShot?: boolean;
   hasTailFrame?: boolean;
   firstFrameAspectRatio?: string | null;
   effectScenes?: string[];
+  combineEffectsWithModel?: boolean;
   hasSecondImage?: boolean;
-}): { ok: boolean; errors: string[]; warnings: string[] } {
+  allowSelfPairDualEffect?: boolean;
+}): { ok: boolean; errors: string[]; warnings: string[]; plan: VerifiedVideoRenderPlan } {
   const cap = getVideoModelCapability(params.model);
+  const maxSubtasksLimit = params.maxSubtasksLimit ?? MAX_VIDEO_SUBTASKS_PER_JOB;
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  if (params.mode === "effects") {
-    const scenes = (params.effectScenes ?? []).filter(Boolean);
-    if (scenes.length === 0) {
-      errors.push("Select at least one Kling Effect Template (effect_scene).");
-    }
-    for (const scene of scenes) {
-      const tpl = getKlingEffectTemplate(scene);
-      if (!tpl) {
-        errors.push(`Unknown Kling effect_scene template: ${scene}`);
-      } else if (tpl.inputType === "dual" && !params.hasSecondImage) {
+  const plan = buildVerifiedVideoRenderPlan({
+    model: params.model,
+    mode: params.mode,
+    resolution: params.resolution,
+    totalDurationSeconds: params.durationSeconds,
+    outputCount: params.outputCount,
+    effectScenes: params.effectScenes,
+    combineEffectsWithModel: params.combineEffectsWithModel,
+    maxSubtasksPerJob: maxSubtasksLimit,
+  });
+
+  if (params.outputCount < 1 || params.outputCount > params.maxVideoCountLimit) {
+    errors.push(`Video count must be between 1 and ${params.maxVideoCountLimit}`);
+  }
+
+  if (plan.totalSubtasks > maxSubtasksLimit) {
+    errors.push(
+      `Requested batch requires ${plan.totalSubtasks} Kling sub-tasks (${plan.segmentsPerVariation.length} segments × ${params.outputCount} variations), exceeding the safety limit of ${maxSubtasksLimit} sub-tasks per job. Reduce variations to <= ${plan.maxAllowedVariationsForSegments} or choose a shorter duration / longer single-pass model.`
+    );
+  }
+
+  const activeEffectsToCheck =
+    params.mode === "effects" || params.combineEffectsWithModel
+      ? (params.effectScenes ?? []).map((s) => s.trim()).filter(Boolean)
+      : [];
+
+  if (params.mode === "effects" && activeEffectsToCheck.length === 0) {
+    errors.push("Select at least one Kling Effect Template (effect_scene).");
+  }
+
+  for (const scene of activeEffectsToCheck) {
+    const tpl = getKlingEffectTemplate(scene);
+    if (!tpl) {
+      errors.push(`Unknown Kling effect_scene template: "${scene}".`);
+    } else if (!tpl.isActive || tpl.deprecated) {
+      errors.push(
+        `Kling Effect Template "${tpl.title}" (${tpl.scene}) is deprecated and no longer active.`
+      );
+    } else {
+      if (tpl.verificationStatus === "showcase_unverified") {
         warnings.push(
-          `Dual-image template "${tpl.title}" (${tpl.scene}) combines 2 portraits; when only 1 image is selected, First Frame will be paired automatically unless a Second Image / Last Frame is chosen.`
+          `Template "${tpl.title}" (${tpl.scene}) is a newly listed Effects Center showcase scene not yet present in the formal /v1/videos/effects enum; if rejected by Kling API, sibling clips in the batch will still proceed.`
         );
       }
+      if (tpl.inputType === "dual" && !params.hasSecondImage) {
+        if (!params.allowSelfPairDualEffect) {
+          errors.push(
+            `Dual-image template "${tpl.title}" (${tpl.scene}) requires a Second Portrait Image (or enable explicit self-pairing).`
+          );
+        } else {
+          warnings.push(
+            `Dual-image template "${tpl.title}" (${tpl.scene}) expects 2 portraits; self-pairing is enabled so First Frame will be sent in both slots.`
+          );
+        }
+      }
     }
-    if (params.outputCount < 1 || params.outputCount > params.maxVideoCountLimit) {
-      errors.push(`Video count must be between 1 and ${params.maxVideoCountLimit}`);
+  }
+
+  if (plan.repeatsEffects) {
+    warnings.push(
+      `To reach ${plan.plannedDurationPerVariationSeconds}s with ${activeEffectsToCheck.length} selected effect(s), the plan schedules ${plan.segmentsPerVariation.length} sequential 5s effect tasks.`
+    );
+  }
+
+  if (params.mode === "effects") {
+    if (
+      params.durationSeconds < KLING_EFFECT_CLIP_DURATION_SECONDS ||
+      params.durationSeconds > MAX_TOTAL_VIDEO_DURATION_SECONDS
+    ) {
+      errors.push(
+        `Effects duration ${params.durationSeconds}s is outside supported bounds (${KLING_EFFECT_CLIP_DURATION_SECONDS}s–${MAX_TOTAL_VIDEO_DURATION_SECONDS}s).`
+      );
     }
-    return { ok: errors.length === 0, errors, warnings };
+    return { ok: errors.length === 0, errors, warnings, plan };
   }
 
   if (!cap.supportedModes.includes(params.mode)) {
@@ -873,22 +1332,12 @@ export function validateVideoJobCapabilities(params: {
     errors.push(
       `Duration ${params.durationSeconds}s is outside supported bounds (${cap.minSinglePassDuration}s–${cap.maxTotalDuration}s) for ${cap.id}`
     );
-  } else if (params.durationSeconds > cap.maxSinglePassDuration) {
-    const segs = planVideoSequenceSegments({
-      model: params.model,
-      mode: params.mode,
-      totalDurationSeconds: params.durationSeconds,
-      effectScenes: params.effectScenes,
-      combineEffectsWithModel: Boolean(params.effectScenes?.length),
-    });
+  } else if (plan.segmentsPerVariation.length > 1) {
     warnings.push(
-      `${cap.displayName} generates up to ${cap.maxSinglePassDuration}s per single pass; ${params.durationSeconds}s will be rendered as ${segs.length} seamless narrative acts (${segs.map((s) => `${s.durationSeconds}s`).join(" + ")}) and combined in the Storyreel player.`
+      `Planned ${plan.plannedDurationPerVariationSeconds}s as ${plan.segmentsPerVariation.length} separate Kling tasks (${plan.segmentsPerVariation.map((s) => `${s.durationSeconds}s`).join(" + ")}). Note: separate API tasks share references/keyframes, so transitions between acts are cut/keyframe transitions rather than a single continuous camera take.`
     );
   }
 
-  if (params.outputCount < 1 || params.outputCount > params.maxVideoCountLimit) {
-    errors.push(`Video count must be between 1 and ${params.maxVideoCountLimit}`);
-  }
   if (params.nativeAudio && !cap.supportsNativeAudio) {
     errors.push(`Native audio is not supported by ${cap.id}`);
   }
@@ -910,7 +1359,7 @@ export function validateVideoJobCapabilities(params: {
     );
   }
 
-  return { ok: errors.length === 0, errors, warnings };
+  return { ok: errors.length === 0, errors, warnings, plan };
 }
 
 export function estimateImageJobCostUsd(
@@ -930,8 +1379,12 @@ export function estimateVideoJobCostUsd(
   model: string,
   resolution: VideoResolution,
   durationSeconds: number,
-  count: number
+  count: number,
+  mode: VideoMode = "image2video"
 ): number {
+  if (mode === "effects") {
+    return 0;
+  }
   const cap = getVideoModelCapability(model);
   const perSec =
     cap.estimatedCostPerSecondUsd[resolution] ||
@@ -945,6 +1398,8 @@ export function listAllCapabilities() {
   return {
     aspectRatios: Object.values(ASPECT_RATIO_SPECS),
     imageModels: Object.values(IMAGE_MODEL_CAPABILITIES),
+    textModels: Object.values(TEXT_MODEL_CAPABILITIES),
     videoModels: Object.values(VIDEO_MODEL_CAPABILITIES),
+    effectsCatalog: getKlingEffectsCatalogStats(),
   };
 }

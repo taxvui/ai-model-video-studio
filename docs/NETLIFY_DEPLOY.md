@@ -1,24 +1,26 @@
 # Hướng dẫn Triển khai trên Netlify (Bước 5, 7–14)
 
-> Xem thêm bản hướng dẫn chi tiết từ A–Z (kèm cấu hình CORS Presigned Upload và checklist nghiệm thu sau deploy) tại [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
+> Xem thêm bản so sánh khả năng & giới hạn giữa 4 nền tảng tại [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
 
-## 1. Cấu hình Build & Functions (`netlify.toml`)
-`netlify.toml` đã được cấu hình sẵn cho Next.js App Router SSR (`publish = ".next"`). Không thêm redirect catch-all kiểu `/* /index.html 200` vì sẽ làm hỏng SSR và API routes.
+## 1. Cấu hình Next.js SSR (`netlify.toml`)
+`netlify.toml` được cấu hình chuẩn cho Next.js 16 App Router SSR (`publish = ".next"`). Không thêm catch-all redirect `/* /index.html 200` (`npm run deploy:check` sẽ kiểm tra và chặn lỗi này).
 
-## 2. Database & Storage (Bước 7–9)
-- **Database**: Dùng PostgreSQL (`DATABASE_URL`) và chạy `npm run db:migrate` + `npm run atlas:import`.
-- **Storage**: Dùng **S3 / R2** (`STORAGE_PROVIDER=s3` hỗ trợ presigned `PUT` URL trực tiếp từ trình duyệt để tránh gửi payload ảnh lớn qua payload function Netlify) hoặc **Netlify Blobs** (`STORAGE_PROVIDER=netlify-blobs`, `NETLIFY_SITE_ID`, `NETLIFY_AUTH_TOKEN`).
+## 2. Database & Storage (Bắt buộc ở Production)
+Hệ thống tự động từ chối `sqlite-local` và `local-fs` trên Netlify Functions ở `APP_ENV=production`:
+- **Database**: Sử dụng PostgreSQL (`DATABASE_URL` hoặc **Netlify DB** `NETLIFY_DB_URL`). Chạy `npm run db:migrate` và `npm run atlas:import` để khởi tạo schema & danh mục `RuiC-PoseAtlas`.
+- **Storage**:
+  - **Netlify Blobs**: Tự động nhận diện qua `NETLIFY_BLOBS_CONTEXT` ngay trong Netlify Functions (`STORAGE_PROVIDER=netlify-blobs`), hoặc cấp `NETLIFY_SITE_ID` + `NETLIFY_AUTH_TOKEN`.
+  - **Cloudflare R2 / AWS S3 (`STORAGE_PROVIDER=s3`)**: Khuyến nghị khi lưu trữ lượng lớn video Storyreel dài 30–60s và hỗ trợ Presigned `PUT`.
 
-## 3. Cấu hình Environment Variables trên Netlify (Bước 5)
-Trong **Site configuration → Environment variables**, đặt phạm vi **Functions and Builds** cho:
-- `GEMINI_API_KEY`, `KLING_API_KEY`, `KLING_API_BASE_URL`
-- `APP_URL=https://<your-site>.netlify.app`, `APP_ENV=production`
-- `DATABASE_URL`, `STORAGE_PROVIDER`, `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_INITIAL_PASSWORD`, `CRON_SECRET`
+## 3. Cấu hình Environment Variables (Scopes: Builds & Functions)
+Trong **Site configuration → Environment variables**, bật đầy đủ scope **Builds** và **Functions** cho:
+- `APP_ENV=production`, `APP_URL=https://<your-site>.netlify.app`
+- `AUTH_SECRET`, `ADMIN_EMAIL`, `ADMIN_INITIAL_PASSWORD`, `CRON_SECRET`
+- `GEMINI_API_KEY`, `GEMINI_IMAGE_MODEL=gemini-3-pro-image`, `GEMINI_TEXT_MODEL=gemini-3.1-flash-lite`
+- `KLING_API_KEY`, `KLING_API_BASE_URL=https://api-singapore.klingai.com`, `KLING_VIDEO_MODEL=kling-4.0`, `KLING_ENABLE_WEBHOOK=true`
+- `DATABASE_URL` (hoặc tích hợp Netlify DB) và cấu hình `STORAGE_PROVIDER`.
 
-> Trên Netlify, biến môi trường được nạp vào build & functions khi chạy bản deploy mới — **luôn kích hoạt Trigger deploy (Clear cache and deploy)** sau khi thay đổi ENV.
-
-## 4. Deploy & Kiểm tra (Bước 10–14)
-```bash
-npx netlify deploy --prod
-```
-Sau khi deploy, kiểm tra **Cài đặt API** (`/settings/api`), test tạo ảnh Gemini và tạo video Kling với polling bất đồng bộ.
+> **Lưu ý giới hạn trên Netlify**:
+> - Giới hạn payload mỗi Function request ~6 MB: client tự động dùng chunk upload có kiểm tra SHA-256 (`/api/uploads/chunk` + `/api/uploads/complete`).
+> - Tiến trình job nền hoạt động qua **Kling Webhook (`/api/webhooks/kling`)** + **Client Polling**; để quét nền định kỳ khi người dùng đóng trình duyệt, kích hoạt Netlify Scheduled Function hoặc bộ gọi Cron ngoài gọi `POST /api/jobs/tick` kèm `Authorization: Bearer <CRON_SECRET>`.
+> - Luôn bấm **Trigger deploy → Clear cache and deploy site** sau khi thay đổi biến môi trường.

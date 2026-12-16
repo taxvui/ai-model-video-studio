@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -9,6 +9,7 @@ import {
   Layers,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -26,16 +27,18 @@ import {
   type MergedFullVideoItem,
 } from "@/components/studio/StoryreelPlayer";
 import {
+  getKlingEffectsCatalogStats,
   getKlingEffectTemplate,
+  KLING_EFFECTS_CATALOG_PROVENANCE,
   KLING_EFFECT_CATEGORIES,
-  KLING_EFFECT_TEMPLATES,
+  listActiveKlingEffectTemplates,
   type KlingEffectCategory,
 } from "@/lib/capabilities/kling-effects";
 import {
+  buildVerifiedVideoRenderPlan,
   clampTotalVideoDuration,
-  estimateVideoJobCostUsd,
   getVideoModelCapability,
-  planVideoSequenceSegments,
+  MAX_VIDEO_SUBTASKS_PER_JOB,
   QUICK_VIDEO_DURATION_PRESETS,
   VIDEO_MODEL_CAPABILITIES,
   type VideoAspectRatio,
@@ -63,10 +66,16 @@ interface VideoJobStatus {
     model: string;
     aspectRatio: string;
     requestedResolution: string;
+    errorCode?: string | null;
     errorMessage: string | null;
     estimatedCostUsd: number | null;
     options?: {
-      itemPlans?: Array<{ label?: string; durationSeconds?: number }>;
+      completionState?: string;
+      itemPlans?: Array<{
+        label?: string;
+        durationSeconds?: number;
+        variationIndex?: number;
+      }>;
     };
   };
   items: Array<{
@@ -133,10 +142,16 @@ export default function VideoStudioPage() {
   const [useStudioOmniRefs, setUseStudioOmniRefs] = useState(true);
   const [availableFrames, setAvailableFrames] = useState<AssetChoice[]>([]);
 
-  // Kling 228 Effect Templates Catalog & Combo Builder
+  // Kling Official Effect Templates Catalog & Combo Builder
+  const fxStats = useMemo(() => getKlingEffectsCatalogStats(), []);
+  const activeEffectTemplates = useMemo(
+    () => listActiveKlingEffectTemplates(),
+    []
+  );
   const [selectedEffects, setSelectedEffects] = useState<string[]>([
-    "studio_look",
+    KLING_EFFECTS_CATALOG_PROVENANCE.defaultRecommendedScene,
   ]);
+  const [allowSelfPairDualEffect, setAllowSelfPairDualEffect] = useState(false);
   const [combineEffectsWithModel, setCombineEffectsWithModel] = useState(false);
   const [effectCategory, setEffectCategory] = useState<
     KlingEffectCategory | "all"
@@ -149,7 +164,10 @@ export default function VideoStudioPage() {
   const [cropModalOpen, setCropModalOpen] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [retryingJob, setRetryingJob] = useState(false);
   const [activeJob, setActiveJob] = useState<VideoJobStatus | null>(null);
+  const inFlightSubmitRef = useRef(false);
+  const pendingIdempotencyKeyRef = useRef<string | null>(null);
 
   const cap = getVideoModelCapability(model);
 
@@ -198,11 +216,21 @@ export default function VideoStudioPage() {
     ) {
       if (dynamicRange === "hdr") setDynamicRange("sdr");
     }
-    if (
+    if (mode === "effects") {
+      const snapped = clampTotalVideoDuration(
+        durationSeconds,
+        model,
+        "effects",
+        selectedEffects.length || 1
+      );
+      if (snapped !== durationSeconds) {
+        setDurationSeconds(snapped);
+      }
+    } else if (
       durationSeconds < cap.minSinglePassDuration ||
       durationSeconds > cap.maxTotalDuration
     ) {
-      setDurationSeconds(clampTotalVideoDuration(durationSeconds, model));
+      setDurationSeconds(clampTotalVideoDuration(durationSeconds, model, mode));
     }
     if (!cap.supportsNativeAudio && nativeAudio) setNativeAudio(false);
     if (!cap.supportsMultiShot && multiShot) setMultiShot(false);
@@ -226,7 +254,7 @@ export default function VideoStudioPage() {
 
   const filteredTemplates = useMemo(() => {
     const q = effectSearch.trim().toLowerCase();
-    return KLING_EFFECT_TEMPLATES.filter((tpl) => {
+    return activeEffectTemplates.filter((tpl) => {
       if (effectCategory !== "all" && tpl.category !== effectCategory) {
         return false;
       }
@@ -242,7 +270,7 @@ export default function VideoStudioPage() {
       }
       return true;
     });
-  }, [effectCategory, effectSearch, effectDualFilter]);
+  }, [activeEffectTemplates, effectCategory, effectSearch, effectDualFilter]);
 
   const activeStudioOmniRefs = useMemo(() => {
     const refs: Array<{ ref: string; roleLabel: string; previewLabel: string }> =
@@ -277,26 +305,61 @@ export default function VideoStudioPage() {
     return refs;
   }, [draft]);
 
-  const plannedSegments = useMemo(() => {
-    return planVideoSequenceSegments({
+  const verifiedPlan = useMemo(() => {
+    return buildVerifiedVideoRenderPlan({
       model,
       mode,
+      resolution,
       totalDurationSeconds: durationSeconds,
+      outputCount,
       effectScenes: selectedEffects,
       combineEffectsWithModel: mode !== "effects" && combineEffectsWithModel,
+      maxSubtasksPerJob: MAX_VIDEO_SUBTASKS_PER_JOB,
     });
   }, [
     model,
     mode,
+    resolution,
     durationSeconds,
+    outputCount,
     selectedEffects,
     combineEffectsWithModel,
   ]);
 
-  const plannedTotalSeconds = useMemo(
-    () => plannedSegments.reduce((s, seg) => s + seg.durationSeconds, 0),
-    [plannedSegments]
-  );
+  const plannedSegments = verifiedPlan.segmentsPerVariation;
+  const plannedTotalSeconds = verifiedPlan.plannedDurationPerVariationSeconds;
+
+  // Keep outputCount within MAX_VIDEO_SUBTASKS_PER_JOB so variations are never silently truncated
+  useEffect(() => {
+    if (outputCount > verifiedPlan.maxAllowedVariationsForSegments) {
+      setOutputCount(verifiedPlan.maxAllowedVariationsForSegments);
+    }
+  }, [outputCount, verifiedPlan.maxAllowedVariationsForSegments]);
+
+  // Reset idempotency key whenever form configuration changes
+  useEffect(() => {
+    pendingIdempotencyKeyRef.current = null;
+  }, [
+    mode,
+    model,
+    aspectRatio,
+    resolution,
+    dynamicRange,
+    durationSeconds,
+    outputCount,
+    prompt,
+    negativePrompt,
+    firstFrameId,
+    lastFrameId,
+    secondEffectImageId,
+    allowSelfPairDualEffect,
+    selectedEffects,
+    combineEffectsWithModel,
+    middleFrameIds,
+    nativeAudio,
+    multiShot,
+    cameraControl,
+  ]);
 
   const hasDualEffectSelected = useMemo(
     () =>
@@ -438,7 +501,34 @@ export default function VideoStudioPage() {
   }
 
   async function submitVideoJob() {
+    if (inFlightSubmitRef.current) return;
+    if (
+      hasDualEffectSelected &&
+      !secondEffectImageId &&
+      !lastFrameId &&
+      !allowSelfPairDualEffect
+    ) {
+      pushToast({
+        kind: "error",
+        title:
+          locale === "vi"
+            ? "Thiếu ảnh thứ 2 cho mẫu Hiệu ứng 2 Ảnh"
+            : "Missing Second Portrait Image",
+        description:
+          locale === "vi"
+            ? "Hãy chọn Ảnh nhân vật thứ 2 hoặc bật tùy chọn tự ghép đôi bằng First Frame."
+            : "Select a Second Portrait Image or enable explicit self-pairing.",
+      });
+      return;
+    }
+
+    inFlightSubmitRef.current = true;
     setSubmitting(true);
+    if (!pendingIdempotencyKeyRef.current) {
+      pendingIdempotencyKeyRef.current = `vid-${crypto.randomUUID()}`;
+    }
+    const idempotencyKey = pendingIdempotencyKeyRef.current;
+
     try {
       const needsFirstFrame =
         mode === "image2video" ||
@@ -477,6 +567,7 @@ export default function VideoStudioPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotencyKey,
           mode,
           model,
           prompt,
@@ -486,6 +577,9 @@ export default function VideoStudioPage() {
             resolvedMiddleIds.length > 0 ? resolvedMiddleIds : undefined,
           lastFrameAssetId: resolvedLastFrameId,
           secondImageAssetId: resolvedSecondImgId,
+          allowSelfPairDualEffect: hasDualEffectSelected
+            ? allowSelfPairDualEffect
+            : false,
           omniReferRefs:
             omniRefsPayload && omniRefsPayload.length > 0
               ? omniRefsPayload
@@ -516,11 +610,13 @@ export default function VideoStudioPage() {
         job: VideoJobStatus["job"];
         items?: VideoJobStatus["items"];
         mergedVideos?: MergedFullVideoItem[];
+        warnings?: string[];
       }>(res, locale);
       if (!parsedRes.ok || !parsedRes.data) {
         throw new Error(parsedRes.errorMessage || "Kling submission rejected");
       }
       const data = parsedRes.data;
+      pendingIdempotencyKeyRef.current = null;
       setActiveJob({
         job: data.job,
         items: data.items ?? [],
@@ -532,7 +628,7 @@ export default function VideoStudioPage() {
           locale === "vi"
             ? "Đã khởi tạo chuỗi Video Kling"
             : "Kling video sequence submitted",
-        description: `${plannedSegments.length} segment(s) · ${plannedTotalSeconds}s`,
+        description: `${verifiedPlan.totalSubtasks} task(s) · ${plannedTotalSeconds}s × ${outputCount}`,
       });
     } catch (err) {
       pushToast({
@@ -542,6 +638,44 @@ export default function VideoStudioPage() {
       });
     } finally {
       setSubmitting(false);
+      inFlightSubmitRef.current = false;
+    }
+  }
+
+  async function handleRetryActiveJob() {
+    if (!activeJob || retryingJob) return;
+    setRetryingJob(true);
+    try {
+      const res = await fetch(`/api/jobs/${activeJob.job.id}/retry`, {
+        method: "POST",
+      });
+      const parsedRes = await readApiJson<{
+        job: VideoJobStatus["job"];
+        items?: VideoJobStatus["items"];
+      }>(res, locale);
+      if (!parsedRes.ok || !parsedRes.data) {
+        throw new Error(parsedRes.errorMessage || "Retry failed");
+      }
+      setActiveJob((prev) => ({
+        job: parsedRes.data!.job,
+        items: parsedRes.data!.items ?? prev?.items ?? [],
+        mergedVideos: [],
+      }));
+      pushToast({
+        kind: "success",
+        title:
+          locale === "vi"
+            ? "Đang thử lại các phân cảnh bị lỗi"
+            : "Retrying failed video segments",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Lỗi thử lại" : "Retry error",
+        description: err instanceof Error ? err.message : "Retry failed",
+      });
+    } finally {
+      setRetryingJob(false);
     }
   }
 
@@ -555,12 +689,7 @@ export default function VideoStudioPage() {
     }
   }
 
-  const estCost = estimateVideoJobCostUsd(
-    model,
-    resolution,
-    plannedTotalSeconds,
-    outputCount
-  );
+  const planCost = verifiedPlan.cost;
 
   const storyreelItems = useMemo(() => {
     if (!activeJob) return [];
@@ -568,8 +697,13 @@ export default function VideoStudioPage() {
     return activeJob.items.map((it) => ({
       ...it,
       label: itemPlans[it.itemIndex]?.label,
+      variationIndex: itemPlans[it.itemIndex]?.variationIndex ?? 0,
     }));
   }, [activeJob]);
+
+  const isActiveJobPartial =
+    activeJob?.job.errorCode === "PARTIAL_RESULT" ||
+    activeJob?.job.options?.completionState === "partial";
 
   const rightPreview = (
     <div className="space-y-4">
@@ -585,16 +719,26 @@ export default function VideoStudioPage() {
         <div className="space-y-3">
           <div className="rounded-xl bg-[var(--bg-elevated)] p-3 text-xs">
             <div className="flex items-center justify-between font-semibold">
-              <span>
-                {t.jobs.statuses[
-                  activeJob.job.status as keyof typeof t.jobs.statuses
-                ] ?? activeJob.job.status}
+              <span
+                className={
+                  isActiveJobPartial ? "text-amber-300" : undefined
+                }
+              >
+                {isActiveJobPartial
+                  ? locale === "vi"
+                    ? "Hoàn tất một phần (Partial)"
+                    : "Partial Result"
+                  : (t.jobs.statuses[
+                      activeJob.job.status as keyof typeof t.jobs.statuses
+                    ] ?? activeJob.job.status)}
               </span>
               <span>{activeJob.job.progressPct}%</span>
             </div>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-black/40">
               <div
-                className="h-full bg-indigo-500 transition-all"
+                className={`h-full transition-all ${
+                  isActiveJobPartial ? "bg-amber-500" : "bg-indigo-500"
+                }`}
                 style={{ width: `${activeJob.job.progressPct}%` }}
               />
             </div>
@@ -610,10 +754,32 @@ export default function VideoStudioPage() {
                 {t.common.cancel}
               </button>
             )}
+            {(activeJob.job.status === "failed" ||
+              activeJob.job.status === "cancelled") && (
+              <button
+                type="button"
+                disabled={retryingJob}
+                onClick={() => void handleRetryActiveJob()}
+                className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${retryingJob ? "animate-spin" : ""}`}
+                />
+                {locale === "vi"
+                  ? "Thử lại phân cảnh lỗi (giữ clip đã xong)"
+                  : "Retry Failed Segments (preserve ready clips)"}
+              </button>
+            )}
           </div>
 
           {activeJob.job.errorMessage && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+            <div
+              className={`rounded-xl border p-3 text-xs ${
+                isActiveJobPartial
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                  : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+              }`}
+            >
               {activeJob.job.errorMessage}
             </div>
           )}
@@ -636,8 +802,8 @@ export default function VideoStudioPage() {
           <h1 className="text-2xl font-bold">{t.videoStudio.title}</h1>
           <p className="mt-1 text-sm text-[var(--text-secondary)]">
             {locale === "vi"
-              ? "Tích hợp toàn bộ 9 Model Kling (4.5 Preview 45s, 4.0 30s 4K HDR, Omni đa tham chiếu, 3.0, O1, 2.6) kết hợp 228 Mẫu Hiệu Ứng Kling và chuỗi video dài tới 60 giây."
-              : "Combines all 9 Kling Video Models (4.5 Preview 45s, 4.0 30s 4K HDR, Omni multi-reference, 3.0, O1, 2.6) with 228 official Kling Effect Templates and sequences up to 60s."}
+              ? `Tích hợp toàn bộ ${Object.keys(VIDEO_MODEL_CAPABILITIES).length} Model Kling (4.5 Preview 45s, 4.0 30s 4K HDR, Omni đa tham chiếu, 3.0, O1, 2.6) kết hợp ${fxStats.activeCount} Mẫu Hiệu Ứng Kling (${fxStats.schemaVerifiedCount} mẫu chuẩn hóa API) và chuỗi Storyreel dài tới 60 giây.`
+              : `Combines all ${Object.keys(VIDEO_MODEL_CAPABILITIES).length} Kling Video Models (4.5 Preview 45s, 4.0 30s 4K HDR, Omni multi-reference, 3.0, O1, 2.6) with ${fxStats.activeCount} Kling Effect Templates (${fxStats.schemaVerifiedCount} schema-verified) and Storyreel sequences up to 60s.`}
           </p>
         </div>
 
@@ -665,8 +831,8 @@ export default function VideoStudioPage() {
                     },
                     {
                       id: "effects",
-                      labelVi: "228 Mẫu Hiệu Ứng Kling",
-                      labelEn: "228 Kling Effect Templates",
+                      labelVi: `${fxStats.activeCount} Mẫu Hiệu Ứng Kling`,
+                      labelEn: `${fxStats.activeCount} Kling Effect Templates`,
                     },
                     {
                       id: "text2video",
@@ -739,7 +905,7 @@ export default function VideoStudioPage() {
           )}
         </div>
 
-        {/* 228 Official Kling Effect Templates Browser (shown in Effects mode or Hybrid Combo mode) */}
+        {/* Official Kling Effect Templates Browser (shown in Effects mode or Hybrid Combo mode) */}
         {(mode === "effects" || combineEffectsWithModel) && (
           <div className="studio-card space-y-4 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -747,13 +913,13 @@ export default function VideoStudioPage() {
                 <h2 className="flex items-center gap-2 text-sm font-bold">
                   <Sparkles className="h-4 w-4 text-fuchsia-400" />
                   {locale === "vi"
-                    ? `Trung tâm 228 Mẫu Hiệu Ứng Kling (Đã chọn ${selectedEffects.length} mẫu · ${selectedEffects.length * 5}s)`
-                    : `Kling 228 Video Effect Templates (${selectedEffects.length} selected · ${selectedEffects.length * 5}s)`}
+                    ? `Trung tâm ${fxStats.activeCount} Mẫu Hiệu Ứng Kling (Đã chọn ${selectedEffects.length} mẫu · Kế hoạch ${plannedTotalSeconds}s)`
+                    : `Kling ${fxStats.activeCount} Video Effect Templates (${selectedEffects.length} selected · Planned ${plannedTotalSeconds}s)`}
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
                   {locale === "vi"
-                    ? "Chọn 1 hoặc kết hợp nhiều mẫu hiệu ứng liên tiếp (tối đa 12 mẫu = 60 giây). Hỗ trợ cả hiệu ứng 1 ảnh và hiệu ứng ghép đôi 2 ảnh."
-                    : "Select 1 or stack up to 12 effect templates sequentially (up to 60s). Supports both single-image and dual-image composite templates."}
+                    ? `Đã đối chiếu tài liệu Kling (${fxStats.schemaVerifiedCount} mẫu chuẩn enum API + ${fxStats.showcaseUnverifiedCount} mẫu Showcase mới). Mỗi task hiệu ứng dài 5s; chọn tổng thời lượng tới 60s sẽ lập đúng kế hoạch ${Math.round(plannedTotalSeconds / 5)} task 5s.`
+                    : `Audited against Kling docs (${fxStats.schemaVerifiedCount} schema-verified + ${fxStats.showcaseUnverifiedCount} new Showcase templates). Each effect task renders 5s; choosing up to 60s schedules verified 5s tasks.`}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -764,8 +930,8 @@ export default function VideoStudioPage() {
                     onChange={(e) => setEffectSearch(e.target.value)}
                     placeholder={
                       locale === "vi"
-                        ? "Tìm mẫu (vd: studio_look, ootd...)"
-                        : "Search 228 templates..."
+                        ? "Tìm mẫu (vd: glamour_photo_shoot, ootd...)"
+                        : `Search ${fxStats.activeCount} templates...`
                     }
                     className="studio-input py-1.5 pr-3 pl-8 text-xs"
                   />
@@ -780,15 +946,19 @@ export default function VideoStudioPage() {
                   className="studio-input px-2.5 py-1.5 text-xs"
                 >
                   <option value="all">
-                    {locale === "vi" ? "Tất cả (228)" : "All (228)"}
+                    {locale === "vi"
+                      ? `Tất cả (${fxStats.activeCount})`
+                      : `All (${fxStats.activeCount})`}
                   </option>
                   <option value="single">
-                    {locale === "vi" ? "1 Ảnh (213)" : "Single Image (213)"}
+                    {locale === "vi"
+                      ? `1 Ảnh (${fxStats.singleCount})`
+                      : `Single Image (${fxStats.singleCount})`}
                   </option>
                   <option value="dual">
                     {locale === "vi"
-                      ? "2 Ảnh Ghép Đôi (15)"
-                      : "Dual Composite (15)"}
+                      ? `2 Ảnh Ghép Đôi (${fxStats.dualCount})`
+                      : `Dual Composite (${fxStats.dualCount})`}
                   </option>
                 </select>
               </div>
@@ -890,6 +1060,11 @@ export default function VideoStudioPage() {
                       {tpl.inputType === "dual" && (
                         <span className="absolute right-1 bottom-1 rounded bg-indigo-600/90 px-1.5 py-0.5 text-[9px] font-bold text-white">
                           2 ẢNH
+                        </span>
+                      )}
+                      {tpl.verificationStatus === "showcase_unverified" && (
+                        <span className="absolute bottom-1 left-1 rounded bg-amber-600/90 px-1 py-0.5 text-[8px] font-bold text-white">
+                          SHOWCASE
                         </span>
                       )}
                       {active && (
@@ -1016,11 +1191,11 @@ export default function VideoStudioPage() {
               </div>
 
               {hasDualEffectSelected && (
-                <div>
+                <div className="space-y-2">
                   <label className="mb-1 block text-xs font-semibold text-fuchsia-300">
                     {locale === "vi"
-                      ? "Ảnh nhân vật thứ 2 (Cho mẫu Hiệu ứng Ghép Đôi 2 Ảnh)"
-                      : "Second Portrait Image (For Dual-Image Composite Effect)"}
+                      ? "Ảnh nhân vật thứ 2 (Bắt buộc cho Hiệu ứng Ghép Đôi 2 Ảnh)"
+                      : "Second Portrait Image (Required for Dual-Image Effect)"}
                   </label>
                   <select
                     value={secondEffectImageId}
@@ -1029,8 +1204,8 @@ export default function VideoStudioPage() {
                   >
                     <option value="">
                       {locale === "vi"
-                        ? "-- Tự ghép đôi với First Frame nếu để trống --"
-                        : "-- Pair with First Frame if left empty --"}
+                        ? "-- Chọn ảnh nhân vật thứ 2 --"
+                        : "-- Select Second Portrait Image --"}
                     </option>
                     {availableFrames.map((f) => (
                       <option key={f.id} value={f.id}>
@@ -1038,6 +1213,23 @@ export default function VideoStudioPage() {
                       </option>
                     ))}
                   </select>
+                  {!secondEffectImageId && !lastFrameId && (
+                    <label className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                      <input
+                        type="checkbox"
+                        checked={allowSelfPairDualEffect}
+                        onChange={(e) =>
+                          setAllowSelfPairDualEffect(e.target.checked)
+                        }
+                        className="mt-0.5"
+                      />
+                      <span>
+                        {locale === "vi"
+                          ? "Tôi chưa có ảnh thứ 2 — cho phép tự nhân đôi First Frame vào cả 2 vị trí của mẫu 2 ảnh."
+                          : "No second portrait available — explicitly allow mirroring First Frame into both slots."}
+                      </span>
+                    </label>
+                  )}
                 </div>
               )}
 
@@ -1246,52 +1438,75 @@ export default function VideoStudioPage() {
                   </button>
                 ))}
               </div>
-              {mode !== "effects" && (
-                <input
-                  type="range"
-                  min={cap.minSinglePassDuration}
-                  max={60}
-                  step={1}
-                  value={durationSeconds}
-                  onChange={(e) => {
-                    const nextDur = Number(e.target.value);
-                    setDurationSeconds(nextDur);
-                    updateDraft({ videoDurationSeconds: nextDur });
-                  }}
-                  className="mt-2 w-full accent-indigo-500"
-                />
-              )}
+              <input
+                type="range"
+                min={mode === "effects" ? 5 : cap.minSinglePassDuration}
+                max={60}
+                step={mode === "effects" ? 5 : 1}
+                value={durationSeconds}
+                onChange={(e) => {
+                  const nextDur = Number(e.target.value);
+                  setDurationSeconds(nextDur);
+                  updateDraft({ videoDurationSeconds: nextDur });
+                }}
+                className="mt-2 w-full accent-indigo-500"
+              />
             </div>
 
             <div>
               <label className="mb-1.5 block text-xs font-semibold">
-                {locale === "vi" ? "Số lượng biến thể" : "Variations Count"}
+                {locale === "vi"
+                  ? `Số lượng biến thể (tối đa ${MAX_VIDEO_SUBTASKS_PER_JOB} sub-task/lần)`
+                  : `Variations (max ${MAX_VIDEO_SUBTASKS_PER_JOB} sub-tasks/job)`}
               </label>
               <div className="flex gap-1.5">
-                {[1, 2, 3, 4].map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setOutputCount(c)}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${
-                      outputCount === c
-                        ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
-                    }`}
-                  >
-                    {c}
-                  </button>
-                ))}
+                {[1, 2, 3, 4].map((c) => {
+                  const allowed =
+                    c <= verifiedPlan.maxAllowedVariationsForSegments;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      disabled={!allowed}
+                      title={
+                        !allowed
+                          ? locale === "vi"
+                            ? `${c} biến thể × ${plannedSegments.length} phân cảnh = ${c * plannedSegments.length} task (vượt giới hạn ${MAX_VIDEO_SUBTASKS_PER_JOB} task/lần)`
+                            : `${c} variations × ${plannedSegments.length} segments exceeds ${MAX_VIDEO_SUBTASKS_PER_JOB} sub-tasks limit`
+                          : undefined
+                      }
+                      onClick={() => allowed && setOutputCount(c)}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${
+                        !allowed
+                          ? "cursor-not-allowed opacity-35"
+                          : outputCount === c
+                            ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+                      }`}
+                    >
+                      {c}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
 
           {/* Live Multi-Segment / Effect Sequence Plan Summary */}
           <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-3 text-xs">
-            <div className="font-semibold text-indigo-200">
-              {locale === "vi"
-                ? `Kế hoạch render Kling (${plannedSegments.length} phân cảnh · Tổng ${plannedTotalSeconds} giây):`
-                : `Kling Execution Plan (${plannedSegments.length} segment(s) · Total ${plannedTotalSeconds}s):`}
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-indigo-200">
+              <span>
+                {locale === "vi"
+                  ? `Kế hoạch render Kling đã xác thực (${plannedSegments.length} phân cảnh × ${outputCount} biến thể = ${verifiedPlan.totalSubtasks} task API · ${plannedTotalSeconds}s/video):`
+                  : `Verified Kling Plan (${plannedSegments.length} segment(s) × ${outputCount} variation(s) = ${verifiedPlan.totalSubtasks} API tasks · ${plannedTotalSeconds}s/video):`}
+              </span>
+              {verifiedPlan.repeatsEffects && (
+                <span className="rounded bg-fuchsia-500/25 px-2 py-0.5 text-[10px] text-fuchsia-200">
+                  {locale === "vi"
+                    ? `Lặp chuỗi hiệu ứng 5s × ${plannedSegments.length} lần`
+                    : `Cycling 5s effects × ${plannedSegments.length} passes`}
+                </span>
+              )}
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {plannedSegments.map((seg) => (
@@ -1460,14 +1675,22 @@ export default function VideoStudioPage() {
           <div className="text-xs text-[var(--text-secondary)]">
             {t.videoStudio.estimatedCost}:{" "}
             <strong className="text-[var(--text-primary)]">
-              ~${estCost.toFixed(2)} USD ({plannedTotalSeconds}s × {outputCount})
+              {planCost.estimatedCostUsd === null
+                ? locale === "vi"
+                  ? `Chưa có dữ liệu giá chính xác (${planCost.effectTaskCount} task Effects × 5s — trừ theo Kling Units)`
+                  : `Exact USD pricing unavailable (${planCost.effectTaskCount} Effect tasks × 5s — billed in Kling Units)`
+                : planCost.hasUnpricedEffects
+                  ? locale === "vi"
+                    ? `~$${planCost.estimatedCostUsd.toFixed(2)} USD (${planCost.modelGenerationSeconds}s model) + ${planCost.effectTaskCount} task Effects (chưa có dữ liệu giá chính xác)`
+                    : `~$${planCost.estimatedCostUsd.toFixed(2)} USD (${planCost.modelGenerationSeconds}s model) + ${planCost.effectTaskCount} Effect tasks (unpriced Kling Units)`
+                  : `~$${planCost.estimatedCostUsd.toFixed(2)} USD (${verifiedPlan.totalSubtasks} task · ${plannedTotalSeconds}s × ${outputCount} · ${resolution})`}
             </strong>
           </div>
           <button
             type="button"
             disabled={submitting}
             onClick={() =>
-              outputCount >= 2 || plannedSegments.length >= 3
+              outputCount >= 2 || verifiedPlan.totalSubtasks >= 2
                 ? setShowConfirm(true)
                 : void submitVideoJob()
             }
@@ -1478,7 +1701,7 @@ export default function VideoStudioPage() {
             ) : (
               <Film className="h-4 w-4" />
             )}
-            {t.videoStudio.generateBtn} ({plannedTotalSeconds}s)
+            {t.videoStudio.generateBtn} ({plannedTotalSeconds}s · {verifiedPlan.totalSubtasks} task)
           </button>
         </div>
       </div>
@@ -1497,9 +1720,24 @@ export default function VideoStudioPage() {
       <BatchConfirmDialog
         open={showConfirm}
         locale={locale}
-        taskLabel={`${model} · ${outputCount}×${plannedTotalSeconds}s (${plannedSegments.length} segments, ${resolution})`}
-        count={outputCount * plannedSegments.length}
-        estimatedCostUsd={estCost}
+        taskLabel={`${mode === "effects" ? "Kling Video Effects" : model} · ${outputCount}×${plannedTotalSeconds}s`}
+        count={verifiedPlan.totalSubtasks}
+        estimatedCostUsd={planCost.estimatedCostUsd}
+        submitting={submitting}
+        breakdown={{
+          model: mode === "effects" ? `Kling Effects (${selectedEffects.length} mẫu)` : model,
+          resolution: mode === "effects" ? "Template Native" : resolution,
+          durationSeconds: plannedTotalSeconds,
+          subtasks: verifiedPlan.totalSubtasks,
+          variations: outputCount,
+        }}
+        costNote={
+          planCost.hasUnpricedEffects
+            ? locale === "vi"
+              ? "Các task Kling Effect Templates trừ theo gói Resource Pack Units của Kling (chưa có bảng quy đổi USD cố định mỗi template)."
+              : "Kling Effect Templates deduct Kling Resource Pack Units per template (exact fixed USD rate unavailable)."
+            : undefined
+        }
         onCancel={() => setShowConfirm(false)}
         onConfirm={() => {
           setShowConfirm(false);

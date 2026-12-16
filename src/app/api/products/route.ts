@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { parseJsonBody, withAuth } from "@/lib/api/http";
+import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
+import { verifyUserOwnedReferences } from "@/lib/security/ownership";
 
 const ProductCreateSchema = z.object({
   name: z.string().min(1).max(120),
@@ -45,6 +46,15 @@ export async function POST(req: Request) {
 
   const parsed = await parseJsonBody(req, ProductCreateSchema);
   if (!parsed.ok) return parsed.response;
+
+  const ownershipErr = await verifyUserOwnedReferences(
+    db,
+    user.id,
+    parsed.data.referenceAssetIds
+  );
+  if (ownershipErr) {
+    return apiError(ownershipErr, 403);
+  }
 
   const product = await db.createProduct({
     id: crypto.randomUUID(),

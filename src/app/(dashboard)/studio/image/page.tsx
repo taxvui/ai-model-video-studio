@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -9,6 +9,7 @@ import {
   Lightbulb,
   Loader2,
   Lock,
+  RefreshCw,
   Sparkles,
   Upload,
   Video,
@@ -52,7 +53,11 @@ interface JobPollRecord {
   aspectRatio: string;
   requestedResolution: string;
   actualResolution: string | null;
+  errorCode?: string | null;
   errorMessage: string | null;
+  options?: {
+    completionState?: string;
+  };
 }
 
 export default function ImageStudioPage() {
@@ -120,7 +125,35 @@ export default function ImageStudioPage() {
   const [useManualPrompt, setUseManualPrompt] = useState(false);
   const [showBatchConfirm, setShowBatchConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [retryingImageJob, setRetryingImageJob] = useState(false);
   const [uploadingKind, setUploadingKind] = useState<string | null>(null);
+  const inFlightImageSubmitRef = useRef(false);
+  const imageIdempotencyKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    imageIdempotencyKeyRef.current = null;
+  }, [
+    model,
+    aspectRatio,
+    resolution,
+    outputCount,
+    seriesMode,
+    draft,
+    scene,
+    background,
+    style,
+    realismLevel,
+    lighting,
+    cameraAngle,
+    lens,
+    depthOfField,
+    negativePrompt,
+    autoVariations,
+    outfitDescription,
+    poseDescription,
+    useManualPrompt,
+    manualOverride,
+  ]);
 
   const [activeJob, setActiveJob] = useState<{
     job: JobPollRecord;
@@ -337,7 +370,13 @@ export default function ImageStudioPage() {
   }
 
   async function submitImageGeneration() {
+    if (inFlightImageSubmitRef.current) return;
+    inFlightImageSubmitRef.current = true;
     setSubmitting(true);
+    if (!imageIdempotencyKeyRef.current) {
+      imageIdempotencyKeyRef.current = `img-${crypto.randomUUID()}`;
+    }
+    const idempotencyKey = imageIdempotencyKeyRef.current;
     try {
       const effectiveCount = seriesMode
         ? Math.max(4, Math.min(10, Math.max(outputCount, draft.poseRefs.length || 4)))
@@ -369,6 +408,7 @@ export default function ImageStudioPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotencyKey,
           jobType: seriesMode ? "image_series" : "image",
           model,
           outputCount: effectiveCount,
@@ -435,6 +475,7 @@ export default function ImageStudioPage() {
         throw new Error(parsedRes.errorMessage || "Image generation request failed");
       }
       const data = parsedRes.data;
+      imageIdempotencyKeyRef.current = null;
       setActiveJob({ job: data.job, items: data.items ?? [] });
       pushToast({
         kind: "success",
@@ -452,6 +493,43 @@ export default function ImageStudioPage() {
       });
     } finally {
       setSubmitting(false);
+      inFlightImageSubmitRef.current = false;
+    }
+  }
+
+  async function handleRetryImageJob() {
+    if (!activeJob || retryingImageJob) return;
+    setRetryingImageJob(true);
+    try {
+      const res = await fetch(`/api/jobs/${activeJob.job.id}/retry`, {
+        method: "POST",
+      });
+      const parsed = await readApiJson<{
+        job: JobPollRecord;
+        items?: JobPollItem[];
+      }>(res, locale);
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.errorMessage || "Retry failed");
+      }
+      setActiveJob({
+        job: parsed.data.job,
+        items: parsed.data.items ?? activeJob.items,
+      });
+      pushToast({
+        kind: "success",
+        title:
+          locale === "vi"
+            ? "Đang thử lại các ảnh bị lỗi"
+            : "Retrying failed image items",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Lỗi thử lại" : "Retry failed",
+        description: err instanceof Error ? err.message : "Retry failed",
+      });
+    } finally {
+      setRetryingImageJob(false);
     }
   }
 
@@ -468,8 +546,18 @@ export default function ImageStudioPage() {
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-bold">{t.common.preview}</h3>
         {activeJob && (
-          <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-300">
-            {activeJob.job.status} ({activeJob.job.progressPct}%)
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              activeJob.job.errorCode === "PARTIAL_RESULT" ||
+              activeJob.job.options?.completionState === "partial"
+                ? "bg-amber-500/15 text-amber-300"
+                : "bg-indigo-500/15 text-indigo-300"
+            }`}
+          >
+            {activeJob.job.errorCode === "PARTIAL_RESULT" ||
+            activeJob.job.options?.completionState === "partial"
+              ? `${locale === "vi" ? "Một phần" : "Partial"} (${activeJob.job.progressPct}%)`
+              : `${activeJob.job.status} (${activeJob.job.progressPct}%)`}
           </span>
         )}
       </div>
@@ -484,8 +572,30 @@ export default function ImageStudioPage() {
       ) : (
         <div className="space-y-3">
           {activeJob.job.errorMessage && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
-              {activeJob.job.errorMessage}
+            <div
+              className={`rounded-xl border p-3 text-xs ${
+                activeJob.job.errorCode === "PARTIAL_RESULT" ||
+                activeJob.job.options?.completionState === "partial"
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                  : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+              }`}
+            >
+              <div>{activeJob.job.errorMessage}</div>
+              {activeJob.job.status === "failed" && (
+                <button
+                  type="button"
+                  disabled={retryingImageJob}
+                  onClick={() => void handleRetryImageJob()}
+                  className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${retryingImageJob ? "animate-spin" : ""}`}
+                  />
+                  {locale === "vi"
+                    ? "Thử lại ảnh lỗi (giữ ảnh đã tạo)"
+                    : "Retry Failed Images"}
+                </button>
+              )}
             </div>
           )}
 
@@ -1611,6 +1721,12 @@ export default function ImageStudioPage() {
         taskLabel={`${model} · ${outputCount} images`}
         count={outputCount}
         estimatedCostUsd={estimateImageJobCostUsd(model, resolution, outputCount)}
+        submitting={submitting}
+        breakdown={{
+          model,
+          resolution,
+          subtasks: outputCount,
+        }}
         onCancel={() => setShowBatchConfirm(false)}
         onConfirm={() => {
           setShowBatchConfirm(false);

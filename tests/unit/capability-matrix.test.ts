@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  getKlingEffectsCatalogStats,
   getKlingEffectTemplate,
   KLING_EFFECT_TEMPLATES,
 } from "@/lib/capabilities/kling-effects";
 import {
+  buildVerifiedVideoRenderPlan,
   clampToSupportedVideoDuration,
   clampTotalVideoDuration,
   estimateImageJobCostUsd,
   estimateVideoJobCostUsd,
   getImageModelCapability,
   getVideoModelCapability,
+  MAX_VIDEO_SUBTASKS_PER_JOB,
   planVideoSequenceSegments,
+  resolveGeminiModelRouting,
   validateImageJobCapabilities,
   validateVideoJobCapabilities,
 } from "@/lib/capabilities/matrix";
@@ -129,5 +133,54 @@ describe("Capability Matrix & 60s Kling Planner", () => {
     expect(clampToSupportedVideoDuration(28, "kling-4.0")).toBe(28);
     expect(clampTotalVideoDuration(60, "kling-4.0")).toBe(60);
     expect(clampTotalVideoDuration(95, "kling-4.0")).toBe(60);
+  });
+
+  it("plans 1 effect + 60s as 12 verified 5s tasks, rejects over-limit subtask batches without silent truncation, and separates unpriced effects cost", () => {
+    const plan60 = buildVerifiedVideoRenderPlan({
+      model: "kling-4.0",
+      mode: "effects",
+      resolution: "1080p",
+      totalDurationSeconds: 60,
+      outputCount: 1,
+      effectScenes: ["glamour_photo_shoot"],
+    });
+    expect(plan60.segmentsPerVariation).toHaveLength(12);
+    expect(plan60.plannedDurationPerVariationSeconds).toBe(60);
+    expect(plan60.totalSubtasks).toBe(12);
+    expect(plan60.repeatsEffects).toBe(true);
+    // Pure effect templates have no fixed USD/s pricing
+    expect(plan60.cost.estimatedCostUsd).toBeNull();
+    expect(plan60.cost.pricingKnown).toBe(false);
+    expect(plan60.cost.hasUnpricedEffects).toBe(true);
+    expect(plan60.cost.effectTaskCount).toBe(12);
+
+    // 12 segments * 2 variations = 24 sub-tasks > MAX_VIDEO_SUBTASKS_PER_JOB (16) -> must NOT truncate to 12, must reject transparently
+    const overLimit = validateVideoJobCapabilities({
+      model: "kling-4.0",
+      mode: "effects",
+      aspectRatio: "9:16",
+      resolution: "1080p",
+      durationSeconds: 60,
+      outputCount: 2,
+      maxVideoCountLimit: 4,
+      effectScenes: ["glamour_photo_shoot"],
+    });
+    expect(overLimit.ok).toBe(false);
+    expect(overLimit.plan.totalSubtasks).toBe(24);
+    expect(overLimit.errors.join(" ")).toContain(
+      `exceeding the safety limit of ${MAX_VIDEO_SUBTASKS_PER_JOB}`
+    );
+
+    // Catalog provenance: 219 schema-verified + 9 showcase-unverified = 228 active
+    const stats = getKlingEffectsCatalogStats();
+    expect(stats.schemaVerifiedCount).toBe(219);
+    expect(stats.showcaseUnverifiedCount).toBe(9);
+    expect(stats.activeCount).toBe(228);
+    expect(getKlingEffectTemplate(stats.defaultRecommendedScene)?.inputType).toBe("single");
+
+    // Gemini model-to-API routing matrix
+    expect(resolveGeminiModelRouting("gemini-3-pro-image").primaryApi).toBe("generate_content");
+    expect(resolveGeminiModelRouting("gemini-nano-banana-3").primaryApi).toBe("interactions");
+    expect(resolveGeminiModelRouting("gemini-3.1-flash-lite").supportsStructuredJson).toBe(true);
   });
 });

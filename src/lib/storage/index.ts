@@ -80,6 +80,20 @@ export async function getStorageProvider(ctx: RuntimeContext): Promise<StoragePr
     );
   }
 
+  const isEphemeralServerless = Boolean(
+    typeof process !== "undefined" &&
+      process.env &&
+      (process.env.VERCEL ||
+        process.env.NETLIFY ||
+        process.env.CF_PAGES ||
+        process.env.AWS_LAMBDA_FUNCTION_NAME)
+  );
+  if (env.appEnv === "production" && isEphemeralServerless) {
+    throw new Error(
+      "local-fs storage cannot be used in production serverless environments (Vercel/Netlify/Cloudflare). Configure Cloudflare R2, S3-compatible storage, Vercel Blob, or Netlify Blobs."
+    );
+  }
+
   if (!cachedLocalFs) {
     const { createLocalFsStorageProvider } = await import("./local-fs-provider");
     cachedLocalFs = await createLocalFsStorageProvider(env.appUrl, env.authSecret);

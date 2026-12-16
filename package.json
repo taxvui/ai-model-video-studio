@@ -13,7 +13,10 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run --config vitest.config.ts",
     "test:adapters": "vitest run --config vitest.config.ts tests/adapters",
+    "test:e2e": "playwright test",
     "deploy:check": "node scripts/deploy-check.mjs",
+    "preflight:cloudflare": "node scripts/deploy-check.mjs --target=cloudflare --deploy --skip-next-build",
+    "deploy:cloudflare": "node scripts/deploy-check.mjs --target=cloudflare --deploy --skip-next-build && npx wrangler deploy",
     "db:migrate": "node scripts/db-migrate.mjs",
     "atlas:import": "node scripts/import-pose-atlas.mjs",
     "atlas:audit": "node scripts/audit-atlas-assets.mjs",
@@ -38,6 +41,7 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",
     "@eslint/js": "^9.27.0",
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.0",

@@ -13,6 +13,8 @@ export default tseslint.config(
       ".cloudflare/**",
       "data/**",
       "coverage/**",
+      "playwright-report/**",
+      "test-results/**",
     ],
   },
   js.configs.recommended,

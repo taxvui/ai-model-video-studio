@@ -1,4 +1,6 @@
-// Auto-generated from https://kling.ai/document-api/api/effects/templates & video-effects.md
+// Cross-verified against:
+// 1. https://kling.ai/document-api/api/effects/video-effects.md (OpenAPI enum: 219 schema-verified scenes = 204 single + 15 dual)
+// 2. https://kling.ai/document-api/api/effects/templates (Effects Center showcase rolling additions)
 export type KlingEffectCategory =
   | "ecommerce_fashion"
   | "shot_transition"
@@ -11,6 +13,11 @@ export type KlingEffectCategory =
   | "festival"
   | "pet";
 
+export type KlingEffectVerificationStatus =
+  | "schema_verified"
+  | "showcase_unverified"
+  | "deprecated";
+
 export interface KlingEffectTemplate {
   scene: string;
   title: string;
@@ -18,7 +25,39 @@ export interface KlingEffectTemplate {
   inputType: "single" | "dual";
   coverUrl?: string;
   badge?: "NEW" | "HOT";
+  deprecated?: boolean;
 }
+
+export interface EnrichedKlingEffectTemplate extends KlingEffectTemplate {
+  verificationStatus: KlingEffectVerificationStatus;
+  isActive: boolean;
+}
+
+/**
+ * The 9 newest Effects Center showcase templates (`templates` web catalog) that have not yet been
+ * added to the formal `POST /v1/videos/effects` markdown enum table (`video-effects.md`, 219 scenes).
+ * Marked `showcase_unverified` so UI & validation warn users honestly and isolate per-task errors.
+ */
+export const SHOWCASE_UNVERIFIED_EFFECT_SCENES = new Set<string>([
+  "bottle_transform",
+  "wave_rider",
+  "sunbathing",
+  "window_down_blow",
+  "birthday_dress_up",
+  "furry_birthday",
+  "giant_pet_hug",
+  "pet_press_conference",
+  "pet_train",
+]);
+
+export const DEPRECATED_EFFECT_SCENES = new Set<string>([]);
+
+export const KLING_EFFECTS_CATALOG_PROVENANCE = {
+  lastVerifiedDate: "2026-12-16",
+  apiReferenceUrl: "https://kling.ai/document-api/api/effects/video-effects",
+  showcaseCatalogUrl: "https://kling.ai/document-api/api/effects/templates",
+  defaultRecommendedScene: "glamour_photo_shoot",
+} as const;
 
 export const KLING_EFFECT_CATEGORIES: Array<{
   id: KlingEffectCategory | "all";
@@ -1675,10 +1714,74 @@ export const KLING_EFFECT_TEMPLATES: KlingEffectTemplate[] = [
   }
 ];
 
-const EFFECT_MAP = new Map<string, KlingEffectTemplate>(
-  KLING_EFFECT_TEMPLATES.map((t) => [t.scene, t])
+function enrichEffectTemplate(t: KlingEffectTemplate): EnrichedKlingEffectTemplate {
+  const isDeprecated = Boolean(t.deprecated) || DEPRECATED_EFFECT_SCENES.has(t.scene);
+  const verificationStatus: KlingEffectVerificationStatus = isDeprecated
+    ? "deprecated"
+    : SHOWCASE_UNVERIFIED_EFFECT_SCENES.has(t.scene)
+      ? "showcase_unverified"
+      : "schema_verified";
+  return {
+    ...t,
+    deprecated: isDeprecated,
+    verificationStatus,
+    isActive: !isDeprecated,
+  };
+}
+
+export const ENRICHED_KLING_EFFECT_TEMPLATES: EnrichedKlingEffectTemplate[] =
+  KLING_EFFECT_TEMPLATES.map(enrichEffectTemplate);
+
+const EFFECT_MAP = new Map<string, EnrichedKlingEffectTemplate>(
+  ENRICHED_KLING_EFFECT_TEMPLATES.map((t) => [t.scene, t])
 );
 
-export function getKlingEffectTemplate(scene: string): KlingEffectTemplate | undefined {
-  return EFFECT_MAP.get(scene);
+export function getKlingEffectTemplate(
+  scene: string
+): EnrichedKlingEffectTemplate | undefined {
+  return EFFECT_MAP.get(scene.trim());
+}
+
+export function listActiveKlingEffectTemplates(options?: {
+  includeShowcaseUnverified?: boolean;
+}): EnrichedKlingEffectTemplate[] {
+  const includeUnverified = options?.includeShowcaseUnverified ?? true;
+  return ENRICHED_KLING_EFFECT_TEMPLATES.filter((t) => {
+    if (!t.isActive) return false;
+    if (!includeUnverified && t.verificationStatus !== "schema_verified") {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function getKlingEffectsCatalogStats() {
+  const active = ENRICHED_KLING_EFFECT_TEMPLATES.filter((t) => t.isActive);
+  const schemaVerified = active.filter(
+    (t) => t.verificationStatus === "schema_verified"
+  );
+  const showcaseUnverified = active.filter(
+    (t) => t.verificationStatus === "showcase_unverified"
+  );
+  const singleCount = active.filter((t) => t.inputType === "single").length;
+  const dualCount = active.filter((t) => t.inputType === "dual").length;
+  const schemaSingleCount = schemaVerified.filter(
+    (t) => t.inputType === "single"
+  ).length;
+  const schemaDualCount = schemaVerified.filter(
+    (t) => t.inputType === "dual"
+  ).length;
+
+  return {
+    ...KLING_EFFECTS_CATALOG_PROVENANCE,
+    totalCatalogEntries: ENRICHED_KLING_EFFECT_TEMPLATES.length,
+    activeCount: active.length,
+    schemaVerifiedCount: schemaVerified.length,
+    showcaseUnverifiedCount: showcaseUnverified.length,
+    deprecatedCount: ENRICHED_KLING_EFFECT_TEMPLATES.length - active.length,
+    singleCount,
+    dualCount,
+    schemaSingleCount,
+    schemaDualCount,
+  };
 }

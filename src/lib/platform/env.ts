@@ -94,6 +94,13 @@ function toPositiveInt(raw: string | undefined, fallback: number, max?: number):
   return max ? Math.min(parsed, max) : parsed;
 }
 
+function toNonNegativeInt(raw: string | undefined, fallback: number, max?: number): number {
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return max !== undefined ? Math.min(parsed, max) : parsed;
+}
+
 function readVar(
   bindings: CloudflareWorkerBindings,
   key: string
@@ -285,7 +292,7 @@ export async function getRuntimeContext(
       10_000,
       60_000
     ),
-    jobMaxRetries: toPositiveInt(readVar(mergedBindings, "JOB_MAX_RETRIES"), 2, 5),
+    jobMaxRetries: toNonNegativeInt(readVar(mergedBindings, "JOB_MAX_RETRIES"), 2, 5),
     maxUploadSizeMb: toPositiveInt(
       readVar(mergedBindings, "MAX_UPLOAD_SIZE_MB"),
       20,

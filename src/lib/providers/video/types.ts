@@ -25,6 +25,8 @@ export interface SubmitVideoTaskRequest {
   effectScene?: string;
   /** Second portrait/image for Dual-Image composite effect templates */
   secondImageUrl?: string;
+  /** Explicit opt-in to mirror firstFrameUrl into both slots of a dual-image effect when secondImageUrl is omitted */
+  allowSelfPairDualEffect?: boolean;
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   dynamicRange?: "sdr" | "hdr";

@@ -1,39 +1,29 @@
 # Hướng dẫn Triển khai trên Vercel (Bước 4, 7–14)
 
-> Xem thêm bản hướng dẫn chi tiết từ A–Z (kèm cấu hình CORS S3/R2 và checklist nghiệm thu sau deploy) tại [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
+> Xem thêm bản so sánh khả năng & giới hạn giữa 4 nền tảng tại [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md).
 
-## 1. Chuẩn bị Database & Storage (Bước 7–9)
-- **Database**: Tạo PostgreSQL (Neon, Supabase hoặc Vercel Postgres), lấy `DATABASE_URL`.
-  Chạy migration từ máy local:
+## 1. Chuẩn bị PostgreSQL & Object Storage (Bắt buộc ở Production)
+Trên môi trường serverless Vercel khi `APP_ENV=production`, hệ thống **chặn tự động `sqlite-local` và `local-fs`** để tránh mất dữ liệu sau cold start:
+- **Database**: Tạo PostgreSQL (Neon, Supabase hoặc Vercel Postgres), lấy `DATABASE_URL` rồi chạy migration:
   ```bash
-  DATABASE_URL="<your-postgres-url>" npm run db:migrate
-  DATABASE_URL="<your-postgres-url>" npm run atlas:import
+  DATABASE_URL="postgresql://..." npm run db:migrate
+  DATABASE_URL="postgresql://..." npm run atlas:import
   ```
-- **Storage**: Tạo Vercel Blob store (`BLOB_READ_WRITE_TOKEN`) hoặc Cloudflare R2 / AWS S3 (`STORAGE_PROVIDER=s3`).
+- **Storage**: Chọn **Vercel Blob** (`STORAGE_PROVIDER=vercel-blob` + `BLOB_READ_WRITE_TOKEN`) hoặc **Cloudflare R2 / AWS S3** (`STORAGE_PROVIDER=s3` + `STORAGE_BUCKET`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` + cấu hình CORS cho Presigned PUT).
 
-## 2. Cấu hình Environment Variables trên Vercel (Bước 4)
-Vào **Project Settings → Environment Variables** và thêm:
-- `GEMINI_API_KEY`
-- `GEMINI_API_BASE_URL=https://generativelanguage.googleapis.com`
-- `KLING_API_KEY`
-- `KLING_API_BASE_URL=https://api-singapore.klingai.com`
-- `APP_URL=https://<your-domain>.vercel.app`
+## 2. Cấu hình Environment Variables trên Vercel
+Vào **Project Settings → Environment Variables** và khai báo:
 - `APP_ENV=production`
-- `DATABASE_URL=<postgres-connection-string>`
-- `STORAGE_PROVIDER=vercel-blob` (kèm `BLOB_READ_WRITE_TOKEN`) hoặc `s3`
-- `AUTH_SECRET=<random-hex-64>`
-- `ADMIN_EMAIL=<your-admin-email>`
-- `ADMIN_INITIAL_PASSWORD=<strong-password>`
-- `CRON_SECRET=<random-secret>`
+- `APP_URL=https://<your-domain>.vercel.app`
+- `AUTH_SECRET=<chuỗi hex 64 ký tự>`
+- `ADMIN_EMAIL=<email-admin>` & `ADMIN_INITIAL_PASSWORD=<mật-khẩu-mạnh>`
+- `CRON_SECRET=<chuỗi hex 64 ký tự>`
+- `GEMINI_API_KEY`, `GEMINI_IMAGE_MODEL=gemini-3-pro-image`, `GEMINI_TEXT_MODEL=gemini-3.1-flash-lite`
+- `KLING_API_KEY`, `KLING_API_BASE_URL=https://api-singapore.klingai.com`, `KLING_VIDEO_MODEL=kling-4.0`, `KLING_ENABLE_WEBHOOK=true`
+- `DATABASE_URL` & biến Storage tương ứng.
 
-## 3. Deploy & Redeploy (Bước 10)
-`vercel.json` đã cấu hình sẵn timeout cho `/api/jobs/**` và Vercel Cron gọi `/api/jobs/tick` mỗi phút.
-```bash
-npx vercel --prod
-```
-> **Quan trọng**: Mỗi khi sửa hoặc thêm Environment Variable trên Vercel Dashboard, bạn **bắt buộc phải Redeploy** bản mới để server functions nhận giá trị mới.
-
-## 4. Kiểm tra sau Deploy (Bước 11–14)
-1. Đăng nhập và vào **Cài đặt API** (`/settings/api`) → **Kiểm tra tất cả**.
-2. Thử tạo 1 ảnh tại `/studio/image`, 1 bộ ý tưởng tại `/studio/ideas`, và 1 video tại `/studio/video`.
-3. Xác nhận trạng thái job video tự động chuyển sang `completed` qua `/api/webhooks/kling` hoặc polling.
+## 3. Lưu ý Quan trọng về Timeout, Cron & Upload Lớn trên Vercel
+- **Function Timeout**: `vercel.json` cấu hình `maxDuration: 60` giây cho `/api/jobs/**`. Tạo video Kling chạy bất đồng bộ (`202 Accepted`) nên không bị vướng timeout; tạo ảnh Gemini `4K` hoặc batch nhiều ảnh tự chia theo từng đợt 2 ảnh/pass qua `advanceImageJobIfStale`.
+- **Vercel Cron**: Gói **Vercel Pro** chạy được Cron mỗi phút (`* * * * *` trên `/api/jobs/tick`). Gói **Vercel Hobby (Free)** chỉ cho phép Cron 1 lần/ngày (`0 0 * * *`) — khi dùng Hobby hãy bật `KLING_ENABLE_WEBHOOK=true` để nhận kết quả Kling qua webhook kết hợp client polling khi mở trang.
+- **Upload dung lượng lớn**: Vercel giới hạn payload mỗi request 4.5 MB; ứng dụng tự động chia chunk ≤ 2.2 MB qua `/api/uploads/chunk` + `/api/uploads/complete` có kiểm tra SHA-256 (hoặc dùng Presigned `PUT` khi cấu hình `STORAGE_PROVIDER=s3`).
+- **Redeploy sau khi đổi ENV**: Bắt buộc bấm **Redeploy** sau mỗi lần cập nhật biến môi trường.

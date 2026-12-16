@@ -182,4 +182,258 @@ describe("GeminiImageProvider & GeminiTextProvider", () => {
     expect(out.ideas).toHaveLength(5);
     expect([5, 10]).toContain(out.ideas[0].durationSeconds);
   });
+
+  it("routes default gemini-3-pro-image through GenerateContent API (v1beta), preserves all 6 reference roles, and skips thought images", async () => {
+    const thoughtPng = createMockPngBytes(256, 256);
+    const finalPng = createMockPngBytes(2048, 2048);
+    const createInteraction = vi.fn();
+    const generateContent = vi.fn(async () => ({
+      responseId: "gc-resp-01",
+      candidates: [
+        {
+          finishReason: "STOP",
+          content: {
+            role: "model",
+            parts: [
+              {
+                thought: true,
+                inlineData: {
+                  data: bytesToBase64(thoughtPng),
+                  mimeType: "image/png",
+                },
+              },
+              {
+                text: "Rendered commercial studio shot.",
+              },
+              {
+                inlineData: {
+                  data: bytesToBase64(finalPng),
+                  mimeType: "image/png",
+                },
+              },
+            ],
+          },
+        },
+      ],
+      usageMetadata: { totalTokenCount: 1840 },
+    }));
+
+    const provider = new GeminiImageProvider("mock-key", undefined, {
+      createInteraction,
+      generateContent,
+    });
+
+    const roles = [
+      "primary_face",
+      "model",
+      "outfit",
+      "product",
+      "pose",
+      "camera_composition",
+    ];
+    const res = await provider.generateSingleImage({
+      model: "gemini-3-pro-image",
+      prompt: "Commercial skincare campaign",
+      references: roles.map((role) => ({
+        mimeType: "image/png",
+        base64Data: bytesToBase64(thoughtPng),
+        role,
+      })),
+      aspectRatio: "1:1",
+      resolution: "2K",
+    });
+
+    expect(createInteraction).not.toHaveBeenCalled();
+    expect(generateContent).toHaveBeenCalledOnce();
+    const [payload, opts] = generateContent.mock.calls[0] as unknown as [
+      Record<string, unknown>,
+      { apiVersion: string; timeoutMs: number }
+    ];
+    expect(opts.apiVersion).toBe("v1beta");
+    expect(payload.model).toBe("gemini-3-pro-image");
+    expect(payload.config).toEqual({
+      responseModalities: ["TEXT", "IMAGE"],
+      imageConfig: {
+        aspectRatio: "1:1",
+        imageSize: "2K",
+      },
+    });
+    const contents = payload.contents as Array<{
+      role: string;
+      parts: Array<Record<string, unknown>>;
+    }>;
+    // 6 references * 2 parts (role text + inlineData) + 1 final prompt text = 13 parts
+    expect(contents[0].parts).toHaveLength(13);
+    expect(String(contents[0].parts[0].text)).toContain("Face / Character Identity");
+    expect(String(contents[0].parts[2].text)).toContain("Model Body");
+    expect(String(contents[0].parts[4].text)).toContain("Outfit");
+    expect(String(contents[0].parts[6].text)).toContain("Product");
+    expect(String(contents[0].parts[8].text)).toContain("Pose Blueprint");
+    expect(String(contents[0].parts[10].text)).toContain("Camera Angle & Composition");
+
+    // Must return the final 2048x2048 image, NOT the 256x256 thought image
+    expect(res.width).toBe(2048);
+    expect(res.height).toBe(2048);
+    expect(res.interactionId).toBe("gc-resp-01");
+    expect(res.usageTokens).toBe(1840);
+  });
+
+  it("never reports success when Gemini returns text-only without an image, and normalizes auth/404/429/timeout errors", async () => {
+    const textOnlyGc = new GeminiImageProvider("secret-api-key-999", undefined, {
+      generateContent: async () => ({
+        candidates: [
+          {
+            finishReason: "STOP",
+            content: { parts: [{ text: "I cannot generate this image." }] },
+          },
+        ],
+      }),
+    });
+
+    await expect(
+      textOnlyGc.generateSingleImage({
+        model: "gemini-3-pro-image",
+        prompt: "test",
+        references: [],
+        aspectRatio: "1:1",
+        resolution: "1K",
+      })
+    ).rejects.toThrow(/returned no image output/);
+
+    const quotaProvider = new GeminiImageProvider("secret-api-key-999", undefined, {
+      generateContent: async () => {
+        const err = Object.assign(
+          new Error("RESOURCE_EXHAUSTED for key secret-api-key-999"),
+          { status: 429 }
+        );
+        throw err;
+      },
+    });
+    await expect(
+      quotaProvider.generateSingleImage({
+        model: "gemini-3-pro-image",
+        prompt: "test",
+        references: [],
+        aspectRatio: "1:1",
+        resolution: "1K",
+      })
+    ).rejects.toThrow(/quota or rate limit exceeded \(HTTP 429\).*\[REDACTED\]/);
+
+    // Rejects text-only model passed to GeminiImageProvider & image-only model passed to GeminiTextProvider
+    await expect(
+      textOnlyGc.generateSingleImage({
+        model: "gemini-3.1-flash-lite",
+        prompt: "test",
+        references: [],
+        aspectRatio: "1:1",
+        resolution: "1K",
+      })
+    ).rejects.toThrow(/text-only model/);
+
+    const badTextProvider = new GeminiTextProvider("mock-key", undefined, {});
+    await expect(
+      badTextProvider.generateStructuredJson(
+        {
+          model: "gemini-3-pro-image",
+          prompt: "ideas",
+          schema: { type: "object" },
+        },
+        (x) => x
+      )
+    ).rejects.toThrow(/does not support structured JSON/);
+  });
+
+  it("testConnection distinguishes invalid API key, unavailable model (404), incompatible route, and healthy models", async () => {
+    // 1. Invalid API key (401/400 API_KEY_INVALID)
+    const badKeyFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ error: { message: "API_KEY_INVALID" } }), {
+          status: 400,
+        })
+    );
+    const pBadKey = new GeminiImageProvider(
+      "bad-key",
+      undefined,
+      undefined,
+      badKeyFetch as unknown as typeof fetch
+    );
+    const rBadKey = await pBadKey.testConnection({ imageModel: "gemini-3-pro-image" });
+    expect(rBadKey.ok).toBe(false);
+    expect(rBadKey.details?.keyValid).toBe(false);
+
+    // 2. Valid key, but model returns 404 while /v1beta/models?pageSize=1 returns 200
+    const missingModelFetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes("models?pageSize=1")) {
+        return new Response(JSON.stringify({ models: [{ name: "models/gemini-3.1-flash-lite" }] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ error: { message: "Model not found" } }), {
+        status: 404,
+      });
+    });
+    const pMissingModel = new GeminiImageProvider(
+      "valid-key",
+      undefined,
+      undefined,
+      missingModelFetch as unknown as typeof fetch
+    );
+    const rMissing = await pMissingModel.testConnection({
+      imageModel: "gemini-3-pro-image",
+    });
+    expect(rMissing.ok).toBe(false);
+    expect(rMissing.details?.keyValid).toBe(true);
+    expect(rMissing.details?.modelAvailable).toBe(false);
+
+    // 3. Valid key & model exists, but lacks generateContent support
+    const badRouteFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            name: "models/gemini-3-pro-image",
+            supportedGenerationMethods: ["embedContent"],
+          }),
+          { status: 200 }
+        )
+    );
+    const pBadRoute = new GeminiImageProvider(
+      "valid-key",
+      undefined,
+      undefined,
+      badRouteFetch as unknown as typeof fetch
+    );
+    const rBadRoute = await pBadRoute.testConnection({
+      imageModel: "gemini-3-pro-image",
+    });
+    expect(rBadRoute.ok).toBe(false);
+    expect(rBadRoute.details?.keyValid).toBe(true);
+    expect(rBadRoute.details?.modelAvailable).toBe(true);
+    expect(rBadRoute.details?.routeSupported).toBe(false);
+
+    // 4. Healthy image + text model verification
+    const okFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            name: "models/gemini-3-pro-image",
+            supportedGenerationMethods: ["generateContent", "countTokens"],
+          }),
+          { status: 200 }
+        )
+    );
+    const pOk = new GeminiImageProvider(
+      "valid-key",
+      undefined,
+      undefined,
+      okFetch as unknown as typeof fetch
+    );
+    const rOk = await pOk.testConnection({
+      imageModel: "gemini-3-pro-image",
+      textModel: "gemini-3.1-flash-lite",
+    });
+    expect(rOk.ok).toBe(true);
+    expect(rOk.details?.keyValid).toBe(true);
+    expect(rOk.details?.modelAvailable).toBe(true);
+    expect(rOk.details?.routeSupported).toBe(true);
+  });
 });

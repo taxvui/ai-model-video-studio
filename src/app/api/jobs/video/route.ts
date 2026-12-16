@@ -22,6 +22,7 @@ const CreateVideoJobSchema = z.object({
   middleFrameAssetIds: z.array(z.string()).max(8).optional(),
   lastFrameAssetId: z.string().optional(),
   secondImageAssetId: z.string().optional(),
+  allowSelfPairDualEffect: z.boolean().default(false),
   omniReferRefs: z
     .array(
       z.object({
@@ -78,7 +79,12 @@ export async function POST(req: Request) {
 
   const model = data.model || ctx.env.klingVideoModel;
   const cap = getVideoModelCapability(model);
-  const safeDuration = clampTotalVideoDuration(data.durationSeconds, model);
+  const safeDuration = clampTotalVideoDuration(
+    data.durationSeconds,
+    model,
+    data.mode,
+    data.effectScenes?.length || 1
+  );
   const safeAspectRatio: VideoAspectRatio = cap.supportedAspectRatios.includes(
     data.aspectRatio
   )
@@ -118,6 +124,7 @@ export async function POST(req: Request) {
       middleFrameAssetIds: data.middleFrameAssetIds,
       lastFrameAssetId: data.lastFrameAssetId,
       secondImageAssetId: data.secondImageAssetId,
+      allowSelfPairDualEffect: data.allowSelfPairDualEffect,
       omniReferRefs: data.omniReferRefs,
       effectScenes: data.effectScenes,
       combineEffectsWithModel: data.combineEffectsWithModel,

@@ -28,6 +28,7 @@ import {
   StoryreelPlayer,
   type MergedFullVideoItem,
 } from "@/components/studio/StoryreelPlayer";
+import { getKlingEffectsCatalogStats } from "@/lib/capabilities/kling-effects";
 
 interface HistoryJobDTO {
   id: string;
@@ -42,12 +43,18 @@ interface HistoryJobDTO {
   status: string;
   estimatedCostUsd: number | null;
   actualCostUsd: number | null;
+  errorCode?: string | null;
   errorMessage: string | null;
   createdAt: string;
   completedAt: string | null;
   options?: {
+    completionState?: string;
     durationSeconds?: number;
-    itemPlans?: Array<{ label?: string; durationSeconds?: number }>;
+    itemPlans?: Array<{
+      label?: string;
+      durationSeconds?: number;
+      variationIndex?: number;
+    }>;
   };
   items: Array<{
     id: string;
@@ -739,8 +746,24 @@ export default function HistoryPage() {
                               <span className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono">
                                 {job.model}
                               </span>
-                              <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-semibold text-indigo-300">
-                                {job.status}
+                              <span
+                                className={`rounded-full px-2 py-0.5 font-semibold ${
+                                  job.errorCode === "PARTIAL_RESULT" ||
+                                  job.options?.completionState === "partial"
+                                    ? "bg-amber-500/15 text-amber-300"
+                                    : job.status === "completed"
+                                      ? "bg-emerald-500/15 text-emerald-300"
+                                      : job.status === "failed"
+                                        ? "bg-rose-500/15 text-rose-300"
+                                        : "bg-indigo-500/15 text-indigo-300"
+                                }`}
+                              >
+                                {job.errorCode === "PARTIAL_RESULT" ||
+                                job.options?.completionState === "partial"
+                                  ? locale === "vi"
+                                    ? "một phần (partial)"
+                                    : "partial"
+                                  : job.status}
                               </span>
                             </div>
                             <p className="mt-1 line-clamp-2 text-xs text-[var(--text-secondary)]">
@@ -778,13 +801,22 @@ export default function HistoryPage() {
                             ? `$${job.actualCostUsd.toFixed(3)}`
                             : job.estimatedCostUsd !== null
                               ? `~$${job.estimatedCostUsd.toFixed(3)}`
-                              : "N/A"}
+                              : locale === "vi"
+                                ? "Chưa có dữ liệu giá chính xác"
+                                : "Pricing unavailable"}
                         </span>
                         <span>{new Date(job.createdAt).toLocaleString()}</span>
                       </div>
 
                       {job.errorMessage && (
-                        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-200">
+                        <div
+                          className={`rounded-lg border p-2 text-xs ${
+                            job.errorCode === "PARTIAL_RESULT" ||
+                            job.options?.completionState === "partial"
+                              ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
+                              : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+                          }`}
+                        >
                           {job.errorMessage}
                         </div>
                       )}
@@ -796,6 +828,9 @@ export default function HistoryPage() {
                           items={job.items.map((it) => ({
                             id: it.id,
                             itemIndex: it.itemIndex,
+                            variationIndex:
+                              job.options?.itemPlans?.[it.itemIndex]
+                                ?.variationIndex ?? 0,
                             status: it.status,
                             signedUrl: it.signedUrl,
                             errorMessage: it.errorMessage,
@@ -972,8 +1007,8 @@ export default function HistoryPage() {
                   </div>
                   <p className="max-w-3xl text-xs text-[var(--text-secondary)]">
                     {locale === "vi"
-                      ? "Tự động gộp và khử trùng lặp toàn bộ Video & Ảnh từ mọi endpoint Kling (Kling 4.0/4.5/3.0 Unified, Image-to-Video, Text-to-Video, 228 Video Effects, Omni Video, Image Generation, Multi-Image, Kolors Virtual Try-On). Lưu ý: CDN gốc của Kling lưu file 30 ngày — hãy bấm “Lưu vĩnh viễn về Studio” để giữ bản gốc không giới hạn thời gian."
-                      : "Aggregates and deduplicates all videos & images across all Kling endpoints (Kling 4.0/3.0 Unified, I2V, T2V, 228 Effects, Omni, Image Gen, Multi-Image, Virtual Try-On). Kling CDN links expire after 30 days — archive items to Studio storage for permanent retention."}
+                      ? `Tự động gộp và khử trùng lặp toàn bộ Video & Ảnh từ mọi endpoint Kling (Kling 4.0/4.5/3.0 Unified, Image-to-Video, Text-to-Video, ${getKlingEffectsCatalogStats().activeCount} Video Effects, Omni Video, Image Generation, Multi-Image, Kolors Virtual Try-On). Lưu ý: CDN gốc của Kling lưu file 30 ngày — hãy bấm “Lưu vĩnh viễn về Studio” để giữ bản gốc không giới hạn thời gian.`
+                      : `Aggregates and deduplicates all videos & images across all Kling endpoints (Kling 4.0/3.0 Unified, I2V, T2V, ${getKlingEffectsCatalogStats().activeCount} Effects, Omni, Image Gen, Multi-Image, Virtual Try-On). Kling CDN links expire after 30 days — archive items to Studio storage for permanent retention.`}
                   </p>
                 </div>
 
@@ -1055,7 +1090,7 @@ export default function HistoryPage() {
                       {klingSummary.totalVideos}
                     </div>
                     <div className="text-[10px] text-[var(--text-secondary)]">
-                      I2V · T2V · Omni · 228 Effects
+                      I2V · T2V · Omni · {getKlingEffectsCatalogStats().activeCount} Effects
                     </div>
                   </div>
 

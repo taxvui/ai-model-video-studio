@@ -1,20 +1,45 @@
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
 import {
+  buildUploadChunkStorageKey,
   persistValidatedImageUpload,
   UploadKindEnum,
 } from "@/lib/media/persist-upload";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { readStreamToBytes } from "@/lib/storage/types";
-import { buildUploadChunkStorageKey } from "../chunk/route";
 
-const CompleteUploadSchema = z.object({
+const CompleteChunksSchema = z.object({
+  mode: z.literal("chunks").default("chunks"),
   uploadId: z.string().uuid(),
   totalChunks: z.number().int().min(1).max(32),
   kind: UploadKindEnum,
   label: z.string().max(120).optional(),
   originalName: z.string().max(160).optional(),
+  expectedSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/i)
+    .optional(),
+  expectedSizeBytes: z.number().int().positive().optional(),
 });
+
+const CompletePresignedSchema = z.object({
+  mode: z.literal("presigned"),
+  assetId: z.string().uuid(),
+  storageKey: z.string().min(10).max(300),
+  kind: UploadKindEnum,
+  label: z.string().max(120).optional(),
+  originalName: z.string().max(160).optional(),
+  expectedSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/i)
+    .optional(),
+});
+
+const CompleteUploadSchema = z.union([
+  CompletePresignedSchema,
+  CompleteChunksSchema,
+]);
 
 export async function POST(req: Request) {
   const authRes = await withAuth(req);
@@ -29,12 +54,82 @@ export async function POST(req: Request) {
   const parsed = await parseJsonBody(req, CompleteUploadSchema);
   if (!parsed.ok) return parsed.response;
 
-  const { uploadId, totalChunks, kind, label, originalName } = parsed.data;
+  // 1. Presigned direct-to-storage upload verification & registration
+  if (parsed.data.mode === "presigned") {
+    const {
+      assetId,
+      storageKey,
+      kind,
+      label,
+      originalName,
+      expectedSha256,
+    } = parsed.data;
+
+    const expectedPrefix = `uploads/${user.id}/${kind}/${assetId}.`;
+    if (
+      !storageKey.startsWith(expectedPrefix) ||
+      storageKey.includes("..")
+    ) {
+      return apiError("Unauthorized or malformed presigned storageKey", 403);
+    }
+
+    const existing = await db.getUserAssetById(assetId, user.id);
+    if (existing) {
+      const signedUrl = await storage.getSignedReadUrl(existing.storageKey, 3600);
+      return NextResponse.json(
+        { asset: { ...existing, signedUrl }, deduplicated: true },
+        { status: 200 }
+      );
+    }
+
+    const obj = await storage.getObject(storageKey);
+    if (!obj) {
+      return apiError("Presigned upload object not found in storage", 400);
+    }
+    const bytes = await readStreamToBytes(obj.body);
+
+    return persistValidatedImageUpload({
+      bytes,
+      kind,
+      label,
+      originalName,
+      maxUploadSizeMb: ctx.env.maxUploadSizeMb,
+      userId: user.id,
+      db,
+      storage,
+      deterministicAssetId: assetId,
+      expectedSha256,
+      preUploadedStorageKey: storageKey,
+    });
+  }
+
+  // 2. Chunked upload assembly, checksum verification & idempotent persistence
+  const {
+    uploadId,
+    totalChunks,
+    kind,
+    label,
+    originalName,
+    expectedSha256,
+    expectedSizeBytes,
+  } = parsed.data;
+
+  // Check retry idempotency BEFORE looking up temporary chunks (since first completion deletes chunks)
+  const existing = await db.getUserAssetById(uploadId, user.id);
+  if (existing) {
+    const signedUrl = await storage.getSignedReadUrl(existing.storageKey, 3600);
+    return NextResponse.json(
+      { asset: { ...existing, signedUrl }, deduplicated: true },
+      { status: 200 }
+    );
+  }
+
   const maxBytes = ctx.env.maxUploadSizeMb * 1024 * 1024;
   const chunkKeys = Array.from({ length: totalChunks }, (_, idx) =>
     buildUploadChunkStorageKey(user.id, uploadId, idx)
   );
 
+  let shouldDeleteChunks = false;
   try {
     const partBuffers: Uint8Array[] = [];
     let totalBytes = 0;
@@ -50,12 +145,26 @@ export async function POST(req: Request) {
       const chunkBytes = await readStreamToBytes(obj.body);
       totalBytes += chunkBytes.byteLength;
       if (totalBytes > maxBytes) {
+        shouldDeleteChunks = true;
         return apiError(
           `File size must be between 1 byte and ${ctx.env.maxUploadSizeMb} MB`,
           413
         );
       }
       partBuffers.push(chunkBytes);
+    }
+
+    // All chunks read; ensure temporary parts are always cleaned up from this point on
+    shouldDeleteChunks = true;
+
+    if (
+      expectedSizeBytes !== undefined &&
+      totalBytes !== expectedSizeBytes
+    ) {
+      return apiError(
+        `Assembled chunk size (${totalBytes} B) does not match expected file size (${expectedSizeBytes} B).`,
+        400
+      );
     }
 
     const merged = new Uint8Array(totalBytes);
@@ -74,10 +183,14 @@ export async function POST(req: Request) {
       userId: user.id,
       db,
       storage,
+      deterministicAssetId: uploadId,
+      expectedSha256,
     });
   } finally {
-    await Promise.allSettled(
-      chunkKeys.map((key) => storage.deleteObject(key))
-    );
+    if (shouldDeleteChunks) {
+      await Promise.allSettled(
+        chunkKeys.map((key) => storage.deleteObject(key))
+      );
+    }
   }
 }

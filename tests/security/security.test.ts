@@ -1,11 +1,21 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { getDatabaseProvider } from "@/lib/db";
 import { createSqliteLocalProvider } from "@/lib/db/sqlite-local-provider";
 import { parseImageMetadata } from "@/lib/media/image-metadata";
+import { persistValidatedImageUpload } from "@/lib/media/persist-upload";
 import { getRuntimeContext, getSafeDiagnosticStatus } from "@/lib/platform/env";
 import { ensureAdminBootstrapped, verifyCredentials } from "@/lib/security/auth";
+import { sha256Hex } from "@/lib/security/crypto";
 import { sanitizeForLog } from "@/lib/security/logger";
+import { verifyUserOwnedReferences } from "@/lib/security/ownership";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { validateSafeOutboundUrl } from "@/lib/security/ssrf";
+import { getStorageProvider } from "@/lib/storage";
+import { createLocalFsStorageProvider } from "@/lib/storage/local-fs-provider";
+import { evaluateDeployPreflight } from "../../scripts/deploy-check.mjs";
 
 describe("Security Controls", () => {
   it("blocks SSRF attempts targeting localhost, metadata IPs, and non-allowlisted hosts", () => {
@@ -102,5 +112,189 @@ describe("Security Controls", () => {
     expect(r1.allowed).toBe(true);
     expect(r2.allowed).toBe(true);
     expect(r3.allowed).toBe(false);
+  });
+
+  it("enforces cross-user asset ownership verification on references", async () => {
+    const db = await createSqliteLocalProvider(":memory:");
+    await db.createUser({
+      id: "owner-1",
+      email: "owner1@studio.local",
+      name: "Owner 1",
+      role: "creator",
+      passwordHash: "hash",
+    });
+    await db.createUser({
+      id: "attacker-2",
+      email: "attacker2@studio.local",
+      name: "Attacker 2",
+      role: "creator",
+      passwordHash: "hash",
+    });
+
+    await db.createUserAsset({
+      id: "private-face-1",
+      userId: "owner-1",
+      assetKind: "face",
+      label: "Private Face",
+      mimeType: "image/png",
+      storageKey: "uploads/owner-1/face/private-face-1.png",
+      width: 512,
+      height: 512,
+      sizeBytes: 24,
+      sha256: null,
+      metadata: {},
+    });
+
+    // Public atlas:* and owned asset:* succeed
+    const okErr = await verifyUserOwnedReferences(db, "owner-1", [
+      "atlas:pose:full_sexy_P001",
+      "asset:private-face-1",
+    ]);
+    expect(okErr).toBeNull();
+
+    // Cross-user asset:* is rejected
+    const forbiddenErr = await verifyUserOwnedReferences(db, "attacker-2", [
+      "asset:private-face-1",
+    ]);
+    expect(forbiddenErr).toContain("unauthorized");
+  });
+
+  it("verifies upload SHA-256 checksum, retry idempotency, and presigned invalid-file orphan cleanup", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-upsec-"));
+    try {
+      const db = await createSqliteLocalProvider(":memory:");
+      const storage = await createLocalFsStorageProvider(
+        "http://localhost:3000",
+        "test-secret",
+        tmpDir
+      );
+      await db.createUser({
+        id: "u-upload",
+        email: "up@studio.local",
+        name: "Uploader",
+        role: "creator",
+        passwordHash: "hash",
+      });
+
+      const validPng = new Uint8Array(24);
+      validPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+      validPng.set([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 8);
+      new DataView(validPng.buffer).setUint32(16, 600, false);
+      new DataView(validPng.buffer).setUint32(20, 800, false);
+
+      const digest = await sha256Hex(validPng);
+      const detId = "11111111-2222-4333-8444-555555555555";
+
+      // Bad SHA-256 rejected with 400
+      const badShaRes = await persistValidatedImageUpload({
+        bytes: validPng,
+        kind: "outfit",
+        label: "Silk Dress",
+        maxUploadSizeMb: 20,
+        userId: "u-upload",
+        db,
+        storage,
+        deterministicAssetId: detId,
+        expectedSha256: "0".repeat(64),
+      });
+      expect(badShaRes.status).toBe(400);
+
+      // Valid upload creates 1 asset (status 201)
+      const firstRes = await persistValidatedImageUpload({
+        bytes: validPng,
+        kind: "outfit",
+        label: "Silk Dress",
+        maxUploadSizeMb: 20,
+        userId: "u-upload",
+        db,
+        storage,
+        deterministicAssetId: detId,
+        expectedSha256: digest,
+      });
+      expect(firstRes.status).toBe(201);
+
+      // Retry with same deterministicAssetId returns 200 deduplicated without creating a 2nd asset
+      const retryRes = await persistValidatedImageUpload({
+        bytes: validPng,
+        kind: "outfit",
+        label: "Silk Dress",
+        maxUploadSizeMb: 20,
+        userId: "u-upload",
+        db,
+        storage,
+        deterministicAssetId: detId,
+        expectedSha256: digest,
+      });
+      expect(retryRes.status).toBe(200);
+      const retryJson = await retryRes.json();
+      expect(retryJson.deduplicated).toBe(true);
+      expect(await db.listUserAssets("u-upload")).toHaveLength(1);
+
+      // Presigned invalid binary is immediately deleted (zero orphaned files)
+      const orphanKey = "uploads/u-upload/outfit/orphan-test.png";
+      const badBytes = new TextEncoder().encode("not-an-image");
+      await storage.putObject({
+        key: orphanKey,
+        body: badBytes,
+        contentType: "image/png",
+      });
+      const orphanRes = await persistValidatedImageUpload({
+        bytes: badBytes,
+        kind: "outfit",
+        maxUploadSizeMb: 20,
+        userId: "u-upload",
+        db,
+        storage,
+        preUploadedStorageKey: orphanKey,
+      });
+      expect(orphanRes.status).toBe(415);
+      expect(await storage.getObject(orphanKey)).toBeNull();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks local-fs/sqlite-local in serverless production and blocks placeholder Cloudflare D1 database_id in deploy preflight", async () => {
+    const prevVercel = process.env.VERCEL;
+    process.env.VERCEL = "1";
+    try {
+      const prodCtx = await getRuntimeContext({
+        APP_ENV: "production",
+        AUTH_SECRET: "strong-production-secret-123456",
+        STORAGE_PROVIDER: "local-fs",
+      });
+      await expect(getStorageProvider(prodCtx)).rejects.toThrow(/local-fs storage cannot be used/);
+      await expect(getDatabaseProvider(prodCtx)).rejects.toThrow(/sqlite-local database cannot be used/);
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+    }
+
+    // Cloudflare deploy preflight must fail on placeholder 00000000-0000-0000-0000-000000000000
+    const cfFail = evaluateDeployPreflight({
+      target: "cloudflare",
+      deploy: true,
+      env: {},
+    });
+    expect(cfFail.ok).toBe(false);
+    expect(cfFail.errors.join(" ")).toContain("placeholder/invalid database_id");
+
+    // Cloudflare deploy preflight succeeds when valid D1 UUID is supplied
+    const cfOk = evaluateDeployPreflight({
+      target: "cloudflare",
+      deploy: true,
+      env: { CF_D1_DATABASE_ID: "a1b2c3d4-e5f6-4789-89ab-cdef01234567" },
+    });
+    expect(cfOk.ok).toBe(true);
+
+    // Production Node/Vercel preflight rejects local-fs + missing required secrets
+    const prodFail = evaluateDeployPreflight({
+      target: "vercel",
+      strict: true,
+      env: { APP_ENV: "production", STORAGE_PROVIDER: "local-fs" },
+    });
+    expect(prodFail.ok).toBe(false);
+    expect(prodFail.errors.join(" ")).toContain("local-fs");
+    expect(prodFail.errors.join(" ")).toContain("GEMINI_API_KEY");
   });
 });

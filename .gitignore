@@ -12,4 +12,6 @@ out/
 .vinext/
 data/pose-atlas-cache/
 coverage/
+playwright-report/
+test-results/
 *.tsbuildinfo

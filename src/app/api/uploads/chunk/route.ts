@@ -1,23 +1,21 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
+import { buildUploadChunkStorageKey } from "@/lib/media/persist-upload";
+import { sha256Hex } from "@/lib/security/crypto";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 
-const MAX_SINGLE_CHUNK_BYTES = 3.8 * 1024 * 1024;
+const MAX_SINGLE_CHUNK_BYTES = Math.floor(3.8 * 1024 * 1024);
 
 const ChunkQuerySchema = z.object({
   uploadId: z.string().uuid(),
   chunkIndex: z.coerce.number().int().min(0).max(31),
   totalChunks: z.coerce.number().int().min(1).max(32),
+  sha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/i)
+    .optional(),
 });
-
-export function buildUploadChunkStorageKey(
-  userId: string,
-  uploadId: string,
-  chunkIndex: number
-): string {
-  return `upload-chunks/${userId}/${uploadId}/${String(chunkIndex).padStart(3, "0")}.part`;
-}
 
 export async function POST(req: Request) {
   const authRes = await withAuth(req);
@@ -30,10 +28,12 @@ export async function POST(req: Request) {
   }
 
   const url = new URL(req.url);
+  const rawSha = url.searchParams.get("sha256")?.trim() || undefined;
   const parsed = ChunkQuerySchema.safeParse({
     uploadId: url.searchParams.get("uploadId") ?? "",
     chunkIndex: url.searchParams.get("chunkIndex") ?? "",
     totalChunks: url.searchParams.get("totalChunks") ?? "",
+    sha256: rawSha,
   });
 
   if (!parsed.success || parsed.data.chunkIndex >= parsed.data.totalChunks) {
@@ -49,8 +49,16 @@ export async function POST(req: Request) {
   }
 
   const maxTotalBytes = ctx.env.maxUploadSizeMb * 1024 * 1024;
-  if (parsed.data.chunkIndex * 1_024_000 > maxTotalBytes) {
+  if (bytes.byteLength > maxTotalBytes) {
     return apiError(`Upload exceeds MAX_UPLOAD_SIZE_MB (${ctx.env.maxUploadSizeMb} MB)`, 413);
+  }
+
+  const chunkDigest = await sha256Hex(bytes);
+  if (
+    parsed.data.sha256 &&
+    parsed.data.sha256.toLowerCase() !== chunkDigest.toLowerCase()
+  ) {
+    return apiError("Chunk SHA-256 checksum mismatch", 400);
   }
 
   const chunkKey = buildUploadChunkStorageKey(
@@ -70,5 +78,6 @@ export async function POST(req: Request) {
     uploadId: parsed.data.uploadId,
     chunkIndex: parsed.data.chunkIndex,
     sizeBytes: bytes.byteLength,
+    sha256: chunkDigest,
   });
 }

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { parseJsonBody, withAuth } from "@/lib/api/http";
+import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
+import { verifyUserOwnedReferences } from "@/lib/security/ownership";
 
 const CharacterCreateSchema = z.object({
   characterCode: z.string().min(1).max(40).optional(),
@@ -40,6 +41,16 @@ export async function POST(req: Request) {
 
   const parsed = await parseJsonBody(req, CharacterCreateSchema);
   if (!parsed.ok) return parsed.response;
+
+  const ownershipErr = await verifyUserOwnedReferences(db, user.id, [
+    parsed.data.primaryFaceRef,
+    parsed.data.fullBodyRef,
+    parsed.data.defaultOutfitRef,
+    ...parsed.data.referenceRefs,
+  ]);
+  if (ownershipErr) {
+    return apiError(ownershipErr, 403);
+  }
 
   const id = crypto.randomUUID();
   const code =

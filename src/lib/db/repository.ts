@@ -1263,6 +1263,14 @@ export class SqlDatabaseRepository implements DatabaseProvider {
       sets.push("reference_assets_json = ?");
       params.push(JSON.stringify(patch.referenceAssets));
     }
+    if (patch.options !== undefined) {
+      sets.push("options_json = ?");
+      params.push(JSON.stringify(patch.options));
+    }
+    if (patch.estimatedCostUsd !== undefined) {
+      sets.push("estimated_cost_usd = ?");
+      params.push(patch.estimatedCostUsd);
+    }
     if (patch.actualCostUsd !== undefined) {
       sets.push("actual_cost_usd = ?");
       params.push(patch.actualCostUsd);
@@ -1329,9 +1337,28 @@ export class SqlDatabaseRepository implements DatabaseProvider {
        WHERE id = ?
          AND (
            (status = 'queued' AND updated_at < ?)
-           OR (status IN ('validating', 'submitting', 'processing') AND updated_at < ?)
+           OR (status IN ('validating', 'submitting', 'processing', 'downloading') AND updated_at < ?)
          )`,
       [toStatus, now, id, staleBeforeIso, staleBeforeIso]
+    );
+    return res.changes > 0;
+  }
+
+  async claimJobItemForProcessing(
+    id: string,
+    fromStatuses: JobStatus[],
+    toStatus: JobStatus
+  ): Promise<boolean> {
+    if (fromStatuses.length === 0) return false;
+    const placeholders = fromStatuses.map(() => "?").join(",");
+    const now = new Date().toISOString();
+    const res = await this.sql.execute(
+      `UPDATE generation_job_items
+       SET status = ?, updated_at = ?
+       WHERE id = ?
+         AND status IN (${placeholders})
+         AND output_asset_id IS NULL`,
+      [toStatus, now, id, ...fromStatuses]
     );
     return res.changes > 0;
   }

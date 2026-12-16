@@ -38,7 +38,10 @@ export async function POST(req: Request) {
   const db = await getDatabaseProvider(ctx);
   const storage = await getStorageProvider(ctx);
   const svc = new JobService(ctx, db, storage);
-  const result = await svc.handleKlingWebhook(body);
+  const result = await svc.handleKlingWebhook(body, verified.jobId);
+  if (result.forbidden) {
+    return apiError("Webhook token jobId does not match provider task owner", 403);
+  }
 
   return NextResponse.json(result);
 }

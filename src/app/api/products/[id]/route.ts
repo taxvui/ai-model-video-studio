@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
+import { verifyUserOwnedReferences } from "@/lib/security/ownership";
 
 const ProductPatchSchema = z.object({
   name: z.string().min(1).max(120).optional(),
@@ -26,6 +27,17 @@ export async function PATCH(
 
   const parsed = await parseJsonBody(req, ProductPatchSchema);
   if (!parsed.ok) return parsed.response;
+
+  if (parsed.data.referenceAssetIds) {
+    const ownershipErr = await verifyUserOwnedReferences(
+      db,
+      user.id,
+      parsed.data.referenceAssetIds
+    );
+    if (ownershipErr) {
+      return apiError(ownershipErr, 403);
+    }
+  }
 
   const updated = await db.updateProduct(id, user.id, parsed.data);
   if (!updated) return apiError("Product not found", 404);

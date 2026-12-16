@@ -44,7 +44,10 @@ export async function POST(req: Request) {
       ctx.env.geminiApiKey,
       ctx.env.geminiApiBaseUrl
     );
-    results.gemini = await gemini.testConnection();
+    results.gemini = await gemini.testConnection({
+      imageModel: ctx.env.geminiImageModel,
+      textModel: ctx.env.geminiTextModel,
+    });
   }
 
   if (target === "all" || target === "kling") {

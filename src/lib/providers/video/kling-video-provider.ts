@@ -1,7 +1,11 @@
-import { getKlingEffectTemplate } from "@/lib/capabilities/kling-effects";
+import {
+  getKlingEffectsCatalogStats,
+  getKlingEffectTemplate,
+} from "@/lib/capabilities/kling-effects";
 import {
   clampToSupportedVideoDuration,
   getVideoModelCapability,
+  VIDEO_MODEL_CAPABILITIES,
   type VideoMode,
 } from "@/lib/capabilities/matrix";
 import {
@@ -107,7 +111,7 @@ const V1_HISTORY_ENDPOINTS: Array<{
   },
   {
     source: "v1_effects",
-    label: "Video Effects (228 mẫu)",
+    label: `Video Effects (${getKlingEffectsCatalogStats().activeCount} mẫu)`,
     path: "/v1/videos/effects",
     defaultKind: "video",
   },
@@ -244,6 +248,121 @@ function stripImageDataUriPrefix(input: string): string {
   return trimmed;
 }
 
+export type KlingErrorCategory =
+  | "auth"
+  | "not_found"
+  | "rate_limit"
+  | "quota"
+  | "safety"
+  | "validation"
+  | "provider";
+
+export interface ClassifiedKlingError {
+  category: KlingErrorCategory;
+  httpStatus: number;
+  klingCode?: number;
+  retryable: boolean;
+  message: string;
+}
+
+export function classifyKlingApiError(
+  httpStatus: number,
+  klingCode: number | undefined,
+  rawMessage: string | undefined,
+  operation: string
+): ClassifiedKlingError {
+  const msg = (rawMessage ?? "").trim() || "Request rejected";
+  const codeTag = klingCode !== undefined ? `, code=${klingCode}` : "";
+
+  if (
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    (klingCode !== undefined && klingCode >= 1000 && klingCode <= 1004)
+  ) {
+    const label = httpStatus === 403 ? "Forbidden (403)" : "Unauthorized (401)";
+    return {
+      category: "auth",
+      httpStatus,
+      klingCode,
+      retryable: false,
+      message: `${operation} [${label}${codeTag}]: ${msg} — Check KLING_API_KEY permissions and KLING_API_BASE_URL.`,
+    };
+  }
+
+  if (
+    httpStatus === 402 ||
+    (klingCode !== undefined && klingCode >= 1100 && klingCode <= 1105) ||
+    /account balance|resource pack|insufficient|credit|quota/i.test(msg)
+  ) {
+    return {
+      category: "quota",
+      httpStatus,
+      klingCode,
+      retryable: false,
+      message: `${operation} [Quota / Credits Exhausted (${httpStatus}${codeTag})]: ${msg} — Top up Kling API Resource Pack units.`,
+    };
+  }
+
+  if (
+    httpStatus === 429 ||
+    (klingCode !== undefined && klingCode >= 1302 && klingCode <= 1304) ||
+    /rate[\s_-]*limit|too many|parallel task|concurrent/i.test(msg)
+  ) {
+    return {
+      category: "rate_limit",
+      httpStatus,
+      klingCode,
+      retryable: true,
+      message: `${operation} [Rate Limit (429${codeTag})]: ${msg} — Wait briefly or reduce concurrent variations.`,
+    };
+  }
+
+  if (httpStatus === 404 || httpStatus === 405) {
+    return {
+      category: "not_found",
+      httpStatus,
+      klingCode,
+      retryable: false,
+      message: `${operation} [Endpoint/Model Unavailable (${httpStatus}${codeTag})]: ${msg} — Selected model or endpoint is not enabled on this Kling region/account.`,
+    };
+  }
+
+  if (
+    (klingCode !== undefined && (klingCode === 1300 || klingCode === 1301)) ||
+    /content security|risk control|safety|sensitive/i.test(msg)
+  ) {
+    return {
+      category: "safety",
+      httpStatus,
+      klingCode,
+      retryable: false,
+      message: `${operation} [Content Safety Policy (${httpStatus}${codeTag})]: ${msg} — Adjust reference image or prompt wording.`,
+    };
+  }
+
+  if (
+    httpStatus === 400 ||
+    httpStatus === 422 ||
+    (klingCode !== undefined && klingCode >= 1200 && klingCode <= 1299)
+  ) {
+    return {
+      category: "validation",
+      httpStatus,
+      klingCode,
+      retryable: false,
+      message: `${operation} [Validation Error (${httpStatus}${codeTag})]: ${msg} — Verify image dimensions/format, duration, and model settings.`,
+    };
+  }
+
+  return {
+    category: "provider",
+    httpStatus,
+    klingCode,
+    retryable: httpStatus >= 500 || httpStatus === 0,
+    message: `${operation} [Provider Error (${httpStatus}${codeTag})]: ${msg}`,
+  };
+}
+
 function mapKlingStatus(raw: string | undefined): NormalizedProviderVideoStatus {
   const s = (raw ?? "").toLowerCase();
   if (s === "succeed" || s === "succeeded" || s === "completed") return "completed";
@@ -350,6 +469,12 @@ export class KlingVideoProvider implements VideoProvider {
       req.mode === "omni" ||
       slug === "kling-3.0-omni" ||
       slug === "kling-o1";
+
+    if (useOmniEndpoint && !cap.supportedModes.includes("omni")) {
+      throw new Error(
+        `Model '${cap.id}' (${slug}) does not support Omni Video (/omni-video/*). Choose Kling 4.0, Kling 4.0 Flash, Kling 3.0 Omni, or Kling O1 Omni.`
+      );
+    }
 
     const options: Record<string, unknown> = {
       watermark_info: { enabled: false },
@@ -533,16 +658,27 @@ export class KlingVideoProvider implements VideoProvider {
     }
 
     const tpl = getKlingEffectTemplate(scene);
+    if (tpl && (!tpl.isActive || tpl.deprecated)) {
+      throw new Error(
+        `Kling Effect Template "${tpl.title}" (${scene}) is deprecated and no longer active.`
+      );
+    }
+
     const primaryImg = stripImageDataUriPrefix(req.firstFrameUrl);
     const isDual = tpl?.inputType === "dual";
+    const explicitSecondImg = req.secondImageUrl || req.lastFrameUrl;
+
+    if (isDual && !explicitSecondImg && !req.allowSelfPairDualEffect) {
+      throw new Error(
+        `Dual-image effect template "${tpl?.title ?? scene}" (${scene}) requires secondImageUrl (2 portrait images), or explicit allowSelfPairDualEffect=true.`
+      );
+    }
 
     const input: Record<string, unknown> = isDual
       ? {
           images: [
             primaryImg,
-            stripImageDataUriPrefix(
-              req.secondImageUrl || req.lastFrameUrl || req.firstFrameUrl
-            ),
+            stripImageDataUriPrefix(explicitSecondImg || req.firstFrameUrl),
           ],
         }
       : {
@@ -706,7 +842,7 @@ export class KlingVideoProvider implements VideoProvider {
   async submitVideoTask(req: SubmitVideoTaskRequest): Promise<SubmitVideoTaskResult> {
     const token = await this.resolveAuthToken();
 
-    // 1. Kling Video Effects Center (228 Official Templates: POST /v1/videos/effects)
+    // 1. Kling Video Effects Center (POST /v1/videos/effects)
     if (req.mode === "effects" || req.effectScene) {
       const fxPayload = this.buildEffectsPayload(req);
       logEvent("info", "kling.submit_request", {
@@ -717,11 +853,13 @@ export class KlingVideoProvider implements VideoProvider {
       });
       const { res, json } = await this.postJson(token, "/v1/videos/effects", fxPayload);
       if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
-        throw new Error(
-          `Kling Effects API submit error (${res.status}, code=${json.code ?? "n/a"}): ${
-            json.message || "Effect request rejected"
-          }`
+        const classified = classifyKlingApiError(
+          res.status,
+          json.code,
+          json.message || "Effect request rejected",
+          "Kling Effects API submit error"
         );
+        throw new Error(classified.message);
       }
       const rawId = json.data?.task_id ?? json.task_id ?? json.data?.id;
       if (!rawId) {
@@ -774,11 +912,20 @@ export class KlingVideoProvider implements VideoProvider {
         };
       }
 
-      // If this account/endpoint returned 404 or legacy-only auth rejection, fall back gracefully to legacy /v1/videos/*
+      // Never fall back to legacy /v1/videos/* on auth, quota, rate-limit, safety, validation,
+      // or when modern-only capabilities (omni, >15s/>10s, middleFrames, 4k, hdr) were requested.
+      const legacyMaxDur = cap.legacyModelName === "kling-v3" ? 15 : 10;
+      const usesModernOnlyFeatures =
+        !cap.legacyModelName ||
+        req.mode === "omni" ||
+        req.durationSeconds > legacyMaxDur ||
+        Boolean(req.middleFrameUrls && req.middleFrameUrls.length > 0) ||
+        Boolean(req.referImageUrls && req.referImageUrls.length > 0) ||
+        req.dynamicRange === "hdr" ||
+        req.resolution === "4k";
+
       const canFallbackToLegacy =
-        res.status === 404 ||
-        res.status === 405 ||
-        (json.code !== undefined && [1002, 1200].includes(json.code));
+        (res.status === 404 || res.status === 405) && !usesModernOnlyFeatures;
 
       logEvent("warn", "kling.modern_submit_rejected", {
         endpointPath,
@@ -789,11 +936,13 @@ export class KlingVideoProvider implements VideoProvider {
       });
 
       if (!canFallbackToLegacy) {
-        throw new Error(
-          `Kling API submit error (${res.status}, code=${json.code ?? "n/a"}): ${
-            json.message || "Request rejected"
-          }`
+        const classified = classifyKlingApiError(
+          res.status,
+          json.code,
+          json.message || "Request rejected",
+          "Kling API submit error"
         );
+        throw new Error(classified.message);
       }
     }
 
@@ -815,11 +964,13 @@ export class KlingVideoProvider implements VideoProvider {
     const { res, json } = await this.postJson(token, legacyPath, legacyPayload);
 
     if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
-      throw new Error(
-        `Kling API submit error (${res.status}, code=${json.code ?? "n/a"}): ${
-          json.message || "Request rejected"
-        }`
+      const classified = classifyKlingApiError(
+        res.status,
+        json.code,
+        json.message || "Request rejected",
+        "Kling API submit error"
       );
+      throw new Error(classified.message);
     }
 
     const legacyId = json.data?.task_id ?? json.task_id ?? json.data?.id;
@@ -856,11 +1007,13 @@ export class KlingVideoProvider implements VideoProvider {
 
       const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
-        throw new Error(
-          `Kling task query failed (${res.status}, code=${String(json.code ?? "n/a")}): ${String(
-            json.message ?? "Unknown error"
-          )}`
+        const classified = classifyKlingApiError(
+          res.status,
+          typeof json.code === "number" ? json.code : undefined,
+          typeof json.message === "string" ? json.message : "Unknown error",
+          "Kling task query failed"
         );
+        throw new Error(classified.message);
       }
 
       return this.extractModernTaskResult(taskId, rawId, json);
@@ -883,11 +1036,13 @@ export class KlingVideoProvider implements VideoProvider {
 
       const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
-        throw new Error(
-          `Kling effects status query failed (${res.status}, code=${String(
-            json.code ?? "n/a"
-          )}): ${String(json.message ?? "Unknown error")}`
+        const classified = classifyKlingApiError(
+          res.status,
+          typeof json.code === "number" ? json.code : undefined,
+          typeof json.message === "string" ? json.message : "Unknown error",
+          "Kling effects status query failed"
         );
+        throw new Error(classified.message);
       }
 
       const extracted = this.extractLegacyTaskResult(rawId, json);
@@ -912,11 +1067,13 @@ export class KlingVideoProvider implements VideoProvider {
 
     const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
-      throw new Error(
-        `Kling status query failed (${res.status}, code=${String(json.code ?? "n/a")}): ${String(
-          json.message ?? "Unknown error"
-        )}`
+      const classified = classifyKlingApiError(
+        res.status,
+        typeof json.code === "number" ? json.code : undefined,
+        typeof json.message === "string" ? json.message : "Unknown error",
+        "Kling status query failed"
       );
+      throw new Error(classified.message);
     }
 
     return this.extractLegacyTaskResult(taskId, json);
@@ -1087,11 +1244,19 @@ export class KlingVideoProvider implements VideoProvider {
         };
       }
 
+      const fxStats = getKlingEffectsCatalogStats();
+      const modelCount = Object.keys(VIDEO_MODEL_CAPABILITIES).length;
       return {
         configured: true,
         ok: true,
         latencyMs: Date.now() - start,
-        message: `Connected to Kling Singapore API (${this.baseUrl}) — All 9 Video Models & 228 Effect Templates ready.`,
+        message: `Connected to Kling API (${this.baseUrl}) — ${modelCount} Video Models & ${fxStats.activeCount} Effect Templates (${fxStats.schemaVerifiedCount} schema-verified) ready.`,
+        details: {
+          baseUrl: this.baseUrl,
+          videoModels: modelCount,
+          effectTemplatesActive: fxStats.activeCount,
+          effectTemplatesSchemaVerified: fxStats.schemaVerifiedCount,
+        },
       };
     } catch (err) {
       return {
@@ -1578,8 +1743,8 @@ export class KlingVideoProvider implements VideoProvider {
           if (w > 0) {
             const endTime = nowMs - w * WINDOW_MS;
             const startTime = endTime - WINDOW_MS;
-            body.start_time = startTime;
-            body.end_time = endTime;
+            body.start_time = String(startTime);
+            body.end_time = String(endTime);
           }
           if (cursor) {
             body.cursor = cursor;

@@ -35,10 +35,16 @@ export interface ProviderHealthResult {
   ok: boolean;
   latencyMs: number;
   message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface TestConnectionOptions {
+  imageModel?: string;
+  textModel?: string;
 }
 
 export interface ImageProvider {
   readonly name: string;
   generateSingleImage(req: GenerateImageRequest): Promise<GeneratedImageResult>;
-  testConnection(): Promise<ProviderHealthResult>;
+  testConnection(options?: TestConnectionOptions): Promise<ProviderHealthResult>;
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { UserAssetKind } from "@/lib/db/types";
 import {
@@ -6,6 +7,9 @@ import {
   UploadKindEnum,
 } from "@/lib/media/persist-upload";
 import { checkRateLimit } from "@/lib/security/rate-limit";
+
+const OptionalUuidSchema = z.string().uuid();
+const OptionalSha256Schema = z.string().regex(/^[0-9a-f]{64}$/i);
 
 export async function GET(req: Request) {
   const authRes = await withAuth(req);
@@ -36,6 +40,22 @@ export async function POST(req: Request) {
     return apiError("Upload rate limit exceeded", 429);
   }
 
+  // Fast idempotency check before reading multipart body on retry
+  const rawUploadIdHeader = req.headers.get("x-upload-id")?.trim();
+  const parsedUploadId = rawUploadIdHeader
+    ? OptionalUuidSchema.safeParse(rawUploadIdHeader)
+    : null;
+  if (parsedUploadId?.success) {
+    const existing = await db.getUserAssetById(parsedUploadId.data, user.id);
+    if (existing) {
+      const signedUrl = await storage.getSignedReadUrl(existing.storageKey, 3600);
+      return NextResponse.json(
+        { asset: { ...existing, signedUrl }, deduplicated: true },
+        { status: 200 }
+      );
+    }
+  }
+
   let form: FormData;
   try {
     form = await req.formData();
@@ -46,6 +66,13 @@ export async function POST(req: Request) {
   const file = form.get("file");
   const rawKind = String(form.get("kind") ?? "model");
   const rawLabel = String(form.get("label") ?? "").trim();
+  const rawSha256 = (
+    req.headers.get("x-content-sha256") ??
+    String(form.get("sha256") ?? "")
+  ).trim();
+  if (rawSha256 && !OptionalSha256Schema.safeParse(rawSha256).success) {
+    return apiError("Invalid SHA-256 digest format", 400);
+  }
 
   const kindParsed = UploadKindEnum.safeParse(rawKind);
   if (!kindParsed.success) {
@@ -74,5 +101,7 @@ export async function POST(req: Request) {
     userId: user.id,
     db,
     storage,
+    deterministicAssetId: parsedUploadId?.success ? parsedUploadId.data : undefined,
+    expectedSha256: rawSha256 || undefined,
   });
 }

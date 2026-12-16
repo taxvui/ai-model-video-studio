@@ -22,7 +22,7 @@ flowchart LR
     end
 
     Edge --> AppServer
-    AppServer --> Gemini["Google Gemini Interactions API (@google/genai)"]
+    AppServer --> Gemini["Google Gemini API (GenerateContent v1beta & Interactions v1/v1beta)"]
     AppServer --> Kling["Kling AI Open Platform (api-singapore.klingai.com)"]
     AppServer --> DB[("Database: Cloudflare D1 | PostgreSQL | SQLite")]
     AppServer --> Storage[("Storage: Cloudflare R2 | AWS S3 | Vercel Blob | Netlify Blobs")]
@@ -38,6 +38,15 @@ flowchart LR
 | **Database khuyên dùng** | Cloudflare D1 (`DB` binding) | Neon Serverless Postgres (`DATABASE_URL`) | Neon / Supabase Postgres (`DATABASE_URL`) | PostgreSQL hoặc Local SQLite |
 | **Storage khuyên dùng** | Cloudflare R2 (`STORAGE_BUCKET` binding) | Vercel Blob hoặc Cloudflare R2 (`s3`) | Cloudflare R2 (`s3`, hỗ trợ Presigned PUT) | Local FS hoặc Cloudflare R2 (`s3`) |
 | **Cơ chế Polling Job nền** | Cloudflare Cron Trigger `*/1 * * * *` + Client Poll + Webhook | Vercel Cron + Client Poll + Webhook | Netlify Scheduled Function + Client Poll + Webhook | Linux `crontab` mỗi phút + Client Poll + Webhook |
+
+### Đánh giá Mức độ Sẵn sàng & Giới hạn Thực tế Từng Nền tảng
+
+| Nền tảng | Mức độ hỗ trợ | Điểm mạnh Production | Giới hạn / Lưu ý cần cấu hình |
+|---|---|---|---|
+| **A. Cloudflare Workers + D1 + R2** | **Hỗ trợ đầy đủ (Khuyến nghị)** | R2 miễn phí băng thông tải video, D1 + R2 gắn trực tiếp qua binding không cần public bucket, Cron `*/1 * * * *` miễn phí. | Bắt buộc thay `database_id` thật cho D1 (`npm run preflight:cloudflare` chặn nếu còn placeholder toàn số `0`); CPU time/request giới hạn nên tác vụ video luôn chạy bất đồng bộ qua polling/webhook. |
+| **B. Vercel + Postgres + Blob/R2** | **Hỗ trợ đầy đủ trên Pro / Giới hạn Cron trên Hobby** | Triển khai Next.js 16 tự động, hỗ trợ `after()` chạy tác vụ nền ngắn sau HTTP 202. | Gói **Vercel Hobby** chỉ chạy Cron 1 lần/ngày (`0 0 * * *`) và giới hạn body request 4.5 MB (ứng dụng đã xử lý bằng Kling Webhook + Client Polling + Chunk Upload 2.2 MB). Bắt buộc cấu hình Postgres & Blob/S3 (hệ thống chặn `local-fs`/`sqlite-local` ở `APP_ENV=production`). |
+| **C. Netlify + Postgres + Blobs/R2** | **Hỗ trợ đầy đủ với Postgres + Blobs/R2** | Tích hợp sẵn Netlify DB (`NETLIFY_DB_URL`) và Netlify Blobs (`NETLIFY_BLOBS_CONTEXT`), Next.js 16 SSR ổn định. | Giới hạn payload Function ~6 MB (đã xử lý qua Chunk Upload SHA-256 hoặc Presigned S3/R2). Biến môi trường cần bật cả scope **Builds** và **Functions** và phải **Clear cache and deploy** sau khi đổi ENV. |
+| **D. VPS Node.js (PM2 / Docker)** | **Hỗ trợ đầy đủ (Không giới hạn timeout serverless)** | Không bị giới hạn payload 4.5 MB hay timeout 60s của serverless; có thể dùng PostgreSQL hoặc ổ đĩa bền vững. | Nếu dùng `local-fs` / `sqlite-local` ở `APP_ENV=production`, bắt buộc đặt `ALLOW_LOCAL_PERSISTENCE=true`, gắn ổ đĩa persistent volume, cấu hình Nginx `client_max_body_size 25M`, HTTPS (Certbot), `crontab` gọi `/api/jobs/tick` mỗi phút và backup định kỳ thư mục `.local-data/` + `.local-storage/`. |
 
 ---
 
@@ -158,12 +167,14 @@ ATLAS_DEV_REMOTE_FALLBACK=true
 ```
 *(Sau khi bạn đã mirror bộ ảnh `RuiC-PoseAtlas` lên R2 bucket, có thể đổi `ATLAS_DEV_REMOTE_FALLBACK=false`).*
 
-### Bước 5: Build & Deploy lên Cloudflare Workers
+### Bước 5: Chạy Preflight Nghiêm ngặt, Build & Deploy lên Cloudflare Workers
+> Lệnh `npm run preflight:cloudflare` sẽ kiểm tra toàn bộ D1 `database_id` (chặn nếu còn placeholder `00000000-0000-0000-0000-000000000000`), R2 binding `STORAGE_BUCKET`, SQL migrations, Cron Trigger, `compatibility_date` và sự cô lập Node API trước khi cho phép deploy.
+
 ```bash
+npm run preflight:cloudflare
 npm run build:cloudflare
-npx @vinext/cloudflare deploy
+npm run deploy:cloudflare
 ```
-*(Hoặc sử dụng `npx cf deploy`).*
 
 ### Bước 6: Kiểm tra Logs & Traces trên Cloudflare
 Trong `cloudflare.config.ts` và `wrangler.jsonc`, tính năng **Workers Observability (`logs` + `traces`)** đã được bật sẵn. Bạn có thể vào **Cloudflare Dashboard → Workers → Observability** để theo dõi thời gian phản hồi API Gemini/Kling theo thời gian thực (tất cả khóa bí mật đều đã được `logger.ts` tự động che `[REDACTED]`).

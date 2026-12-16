@@ -267,29 +267,47 @@ export async function prepareImageFileForUpload(
   }
 }
 
+async function computeBrowserSha256Hex(bytes: Uint8Array): Promise<string | undefined> {
+  try {
+    if (typeof crypto === "undefined" || !crypto.subtle) return undefined;
+    const buf = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(buf).set(bytes);
+    const hash = await crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(hash))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return undefined;
+  }
+}
+
 async function uploadViaChunks(params: {
   file: File;
   kind: ClientUploadKind;
   label: string;
   originalName: string;
   locale: "vi" | "en";
+  uploadId?: string;
   onProgress?: (pct: number) => void;
 }): Promise<UploadedStudioAsset> {
   const { file, kind, label, originalName, locale, onProgress } = params;
   const bytes = new Uint8Array(await file.arrayBuffer());
   const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / UPLOAD_CHUNK_SIZE_BYTES));
-  const uploadId = crypto.randomUUID();
+  const uploadId = params.uploadId ?? crypto.randomUUID();
+  const fullSha256 = await computeBrowserSha256Hex(bytes);
 
   for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
     const start = chunkIndex * UPLOAD_CHUNK_SIZE_BYTES;
     const end = Math.min(bytes.byteLength, start + UPLOAD_CHUNK_SIZE_BYTES);
     const slice = bytes.slice(start, end);
+    const chunkSha = await computeBrowserSha256Hex(slice);
 
     const qs = new URLSearchParams({
       uploadId,
       chunkIndex: String(chunkIndex),
       totalChunks: String(totalChunks),
     });
+    if (chunkSha) qs.set("sha256", chunkSha);
 
     const chunkRes = await fetch(`/api/uploads/chunk?${qs.toString()}`, {
       method: "POST",
@@ -314,11 +332,14 @@ async function uploadViaChunks(params: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      mode: "chunks",
       uploadId,
       totalChunks,
       kind,
       label,
       originalName,
+      expectedSha256: fullSha256,
+      expectedSizeBytes: bytes.byteLength,
     }),
   });
 
@@ -377,6 +398,7 @@ export async function uploadStudioAsset(params: {
     );
   }
 
+  const uploadId = crypto.randomUUID();
   if (preparedFile.size > DIRECT_UPLOAD_MAX_BYTES) {
     return uploadViaChunks({
       file: preparedFile,
@@ -384,21 +406,32 @@ export async function uploadStudioAsset(params: {
       label: effectiveLabel,
       originalName: rawFile.name,
       locale,
+      uploadId,
       onProgress: params.onProgress,
     });
   }
+
+  const preparedBytes = new Uint8Array(await preparedFile.arrayBuffer());
+  const singleSha = await computeBrowserSha256Hex(preparedBytes);
 
   const fd = new FormData();
   fd.append("file", preparedFile);
   fd.append("kind", params.kind);
   fd.append("label", effectiveLabel);
+  if (singleSha) fd.append("sha256", singleSha);
+
+  const headers: Record<string, string> = {
+    "x-upload-id": uploadId,
+  };
+  if (singleSha) headers["x-content-sha256"] = singleSha;
 
   const res = await fetch("/api/uploads", {
     method: "POST",
+    headers,
     body: fd,
   });
 
-  // If a serverless proxy still enforced a tighter body limit, seamlessly retry via chunks
+  // If a serverless proxy still enforced a tighter body limit, seamlessly retry via chunks using the same uploadId
   if (res.status === 413) {
     return uploadViaChunks({
       file: preparedFile,
@@ -406,6 +439,7 @@ export async function uploadStudioAsset(params: {
       label: effectiveLabel,
       originalName: rawFile.name,
       locale,
+      uploadId,
       onProgress: params.onProgress,
     });
   }

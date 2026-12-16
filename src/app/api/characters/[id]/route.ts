@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
+import { verifyUserOwnedReferences } from "@/lib/security/ownership";
 
 const CharacterPatchSchema = z.object({
   name: z.string().min(1).max(100).optional(),
@@ -55,6 +56,18 @@ export async function PATCH(
   if (!existing) return apiError("Character profile not found", 404);
 
   const { approveAssetId, ...rest } = parsed.data;
+  const ownershipErr = await verifyUserOwnedReferences(db, user.id, [
+    rest.primaryFaceRef,
+    rest.fullBodyRef,
+    rest.defaultOutfitRef,
+    ...(rest.referenceRefs ?? []),
+    ...(rest.approvedOutputAssetIds ?? []),
+    approveAssetId,
+  ]);
+  if (ownershipErr) {
+    return apiError(ownershipErr, 403);
+  }
+
   let nextApproved = rest.approvedOutputAssetIds ?? existing.approvedOutputAssetIds;
   if (approveAssetId && !nextApproved.includes(approveAssetId)) {
     nextApproved = [approveAssetId, ...nextApproved].slice(0, 30);

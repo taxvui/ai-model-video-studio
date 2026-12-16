@@ -393,6 +393,11 @@ export interface DatabaseProvider {
   ): Promise<void>;
   claimJobForProcessing(id: string, fromStatuses: JobStatus[], toStatus: JobStatus): Promise<boolean>;
   reclaimStaleJobForProcessing(id: string, staleBeforeIso: string, toStatus: JobStatus): Promise<boolean>;
+  claimJobItemForProcessing(
+    id: string,
+    fromStatuses: JobStatus[],
+    toStatus: JobStatus
+  ): Promise<boolean>;
   updateJobItem(
     id: string,
     patch: Partial<Omit<GenerationJobItemRecord, "id" | "jobId" | "userId" | "itemIndex" | "createdAt">>

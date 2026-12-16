@@ -543,4 +543,89 @@ describe("KlingVideoProvider (Modern Path API, 228 Video Effects & Legacy v1)", 
     expect(tryOn.createdAtMs).toBe(1710000000 * 1000);
     expect(tryOn.mediaKind).toBe("image");
   });
+
+  it("never falls back to legacy /v1/videos/* on auth/validation/rate-limit errors or modern-only features, and classifies errors accurately", async () => {
+    const urlsCalled: string[] = [];
+    const authFailFetch = vi.fn(async (url: string | URL | Request) => {
+      urlsCalled.push(String(url));
+      return new Response(
+        JSON.stringify({ code: 1002, message: "Invalid JWT or API key" }),
+        { status: 401 }
+      );
+    });
+
+    const providerAuthFail = new KlingVideoProvider(
+      "https://api-singapore.klingai.com",
+      { apiKey: "invalid-modern-key" },
+      authFailFetch as unknown as typeof fetch
+    );
+
+    await expect(
+      providerAuthFail.submitVideoTask({
+        model: "kling-4.0",
+        mode: "image2video",
+        prompt: "Test auth rejection",
+        firstFrameUrl: "https://cdn.example.com/frame.jpg",
+        aspectRatio: "9:16",
+        resolution: "1080p",
+        durationSeconds: 5,
+      })
+    ).rejects.toThrow(/Unauthorized \(401\), code=1002/);
+    // Must NOT have attempted a second fallback call to /v1/videos/image2video
+    expect(urlsCalled).toHaveLength(1);
+
+    // 404 on modern-only 30s Omni task must NOT silently fall back to 10s legacy v1
+    const omni404Calls: string[] = [];
+    const omni404Fetch = vi.fn(async (url: string | URL | Request) => {
+      omni404Calls.push(String(url));
+      return new Response(
+        JSON.stringify({ code: 404, message: "Endpoint not enabled" }),
+        { status: 404 }
+      );
+    });
+    const providerOmni404 = new KlingVideoProvider(
+      "https://api-singapore.klingai.com",
+      { apiKey: "modern-key" },
+      omni404Fetch as unknown as typeof fetch
+    );
+    await expect(
+      providerOmni404.submitVideoTask({
+        model: "kling-4.0",
+        mode: "omni",
+        prompt: "30s Omni sequence",
+        firstFrameUrl: "https://cdn.example.com/frame.jpg",
+        aspectRatio: "9:16",
+        resolution: "4k",
+        durationSeconds: 30,
+      })
+    ).rejects.toThrow(/Endpoint\/Model Unavailable \(404/);
+    expect(omni404Calls).toHaveLength(1);
+
+    // Dual-image effect without secondImageUrl must reject unless allowSelfPairDualEffect=true
+    await expect(
+      providerOmni404.submitVideoTask({
+        model: "kling-4.0",
+        mode: "effects",
+        effectScene: "daily_ootd",
+        prompt: "",
+        firstFrameUrl: "https://cdn.example.com/frame.jpg",
+        aspectRatio: "9:16",
+        resolution: "1080p",
+        durationSeconds: 5,
+      })
+    ).rejects.toThrow(/Dual-image effect template.*requires secondImageUrl/);
+
+    // Omni mode on a non-Omni model (kling-4.5-preview) must reject cleanly
+    expect(() =>
+      providerOmni404.buildModernPayload({
+        model: "kling-4.5-preview",
+        mode: "omni",
+        prompt: "Invalid omni model",
+        firstFrameUrl: "https://cdn.example.com/frame.jpg",
+        aspectRatio: "9:16",
+        resolution: "1080p",
+        durationSeconds: 10,
+      })
+    ).toThrow(/does not support Omni Video/);
+  });
 });

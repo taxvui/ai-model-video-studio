@@ -18,6 +18,14 @@ export const UploadKindEnum = z.enum([
 
 export type UploadAssetKind = z.infer<typeof UploadKindEnum>;
 
+export function buildUploadChunkStorageKey(
+  userId: string,
+  uploadId: string,
+  chunkIndex: number
+): string {
+  return `upload-chunks/${userId}/${uploadId}/${String(chunkIndex).padStart(3, "0")}.part`;
+}
+
 export interface PersistValidatedUploadParams {
   bytes: Uint8Array;
   kind: UploadAssetKind;
@@ -27,6 +35,12 @@ export interface PersistValidatedUploadParams {
   userId: string;
   db: DatabaseProvider;
   storage: StorageProvider;
+  /** Deterministic UUID (e.g. uploadId or presigned assetId) to guarantee retry idempotency */
+  deterministicAssetId?: string;
+  /** Optional client-computed SHA-256 hex digest for end-to-end integrity verification */
+  expectedSha256?: string;
+  /** Set when verifying an already-uploaded presigned object in storage */
+  preUploadedStorageKey?: string;
 }
 
 export interface PersistedUploadAsset extends UserAssetRecord {
@@ -45,13 +59,44 @@ export async function persistValidatedImageUpload(
     userId,
     db,
     storage,
+    deterministicAssetId,
+    expectedSha256,
+    preUploadedStorageKey,
   } = params;
+
+  if (deterministicAssetId) {
+    const existing = await db.getUserAssetById(deterministicAssetId, userId);
+    if (existing) {
+      const signedUrl = await storage.getSignedReadUrl(existing.storageKey, 3600);
+      const asset: PersistedUploadAsset = { ...existing, signedUrl };
+      return NextResponse.json({ asset, deduplicated: true }, { status: 200 });
+    }
+  }
+
+  const cleanupOrphanIfNeeded = async () => {
+    if (preUploadedStorageKey) {
+      await storage.deleteObject(preUploadedStorageKey).catch(() => undefined);
+    }
+  };
 
   const maxBytes = maxUploadSizeMb * 1024 * 1024;
   if (bytes.byteLength <= 0 || bytes.byteLength > maxBytes) {
+    await cleanupOrphanIfNeeded();
     return apiError(
       `File size must be between 1 byte and ${maxUploadSizeMb} MB`,
       413
+    );
+  }
+
+  const digest = await sha256Hex(bytes);
+  if (
+    expectedSha256 &&
+    expectedSha256.trim().toLowerCase() !== digest.toLowerCase()
+  ) {
+    await cleanupOrphanIfNeeded();
+    return apiError(
+      "Upload SHA-256 checksum mismatch (corrupted transfer). Please retry upload.",
+      400
     );
   }
 
@@ -59,6 +104,7 @@ export async function persistValidatedImageUpload(
   try {
     meta = parseImageMetadata(bytes);
   } catch (err) {
+    await cleanupOrphanIfNeeded();
     return apiError(
       err instanceof Error ? err.message : "Invalid image file binary",
       415
@@ -71,39 +117,60 @@ export async function persistValidatedImageUpload(
       : meta.mimeType === "image/webp"
         ? "webp"
         : "jpg";
-  const assetId = crypto.randomUUID();
-  const storageKey = `uploads/${userId}/${kind}/${assetId}.${ext}`;
-  const digest = await sha256Hex(bytes);
+  const assetId = deterministicAssetId ?? crypto.randomUUID();
+  const storageKey =
+    preUploadedStorageKey ?? `uploads/${userId}/${kind}/${assetId}.${ext}`;
 
-  await storage.putObject({
-    key: storageKey,
-    body: bytes,
-    contentType: meta.mimeType,
-  });
+  if (!preUploadedStorageKey) {
+    await storage.putObject({
+      key: storageKey,
+      body: bytes,
+      contentType: meta.mimeType,
+    });
+  }
 
   const safeLabel =
     (label ?? "").trim().slice(0, 80) ||
     (originalName ?? "").trim().slice(0, 80) ||
     `${kind}-${assetId.slice(0, 6)}`;
 
-  const record = await db.createUserAsset({
-    id: assetId,
-    userId,
-    assetKind: kind,
-    label: safeLabel,
-    mimeType: meta.mimeType,
-    storageKey,
-    width: meta.width ?? null,
-    height: meta.height ?? null,
-    sizeBytes: bytes.byteLength,
-    sha256: digest,
-    metadata: {
-      originalName: (originalName || label || safeLabel).slice(0, 120),
-      aspectRatioLabel: meta.aspectRatioLabel ?? null,
-    },
-  });
+  let record: UserAssetRecord;
+  try {
+    record = await db.createUserAsset({
+      id: assetId,
+      userId,
+      assetKind: kind,
+      label: safeLabel,
+      mimeType: meta.mimeType,
+      storageKey,
+      width: meta.width ?? null,
+      height: meta.height ?? null,
+      sizeBytes: bytes.byteLength,
+      sha256: digest,
+      metadata: {
+        originalName: (originalName || label || safeLabel).slice(0, 120),
+        aspectRatioLabel: meta.aspectRatioLabel ?? null,
+      },
+    });
+  } catch (err) {
+    // Handle concurrent duplicate retry race gracefully
+    if (deterministicAssetId) {
+      const raced = await db.getUserAssetById(deterministicAssetId, userId);
+      if (raced) {
+        const signedUrl = await storage.getSignedReadUrl(raced.storageKey, 3600);
+        return NextResponse.json(
+          { asset: { ...raced, signedUrl }, deduplicated: true },
+          { status: 200 }
+        );
+      }
+    }
+    if (!preUploadedStorageKey) {
+      await storage.deleteObject(storageKey).catch(() => undefined);
+    }
+    throw err;
+  }
 
   const signedUrl = await storage.getSignedReadUrl(storageKey, 3600);
   const asset: PersistedUploadAsset = { ...record, signedUrl };
-  return NextResponse.json({ asset }, { status: 201 });
+  return NextResponse.json({ asset, deduplicated: false }, { status: 201 });
 }

@@ -40,5 +40,13 @@ jobs:
       - name: Build Next.js (Vercel & Netlify)
         run: npm run build
 
+      - name: Install Playwright Chromium & Run Browser E2E Suite
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
+      - name: Build Cloudflare Workers Bundle
+        run: npm run build:cloudflare
+
       - name: Multi-Platform Deploy Check (Vercel, Netlify & Cloudflare Workers)
-        run: npm run deploy:check
+        run: npm run deploy:check -- --skip-next-build --skip-cloudflare-build
