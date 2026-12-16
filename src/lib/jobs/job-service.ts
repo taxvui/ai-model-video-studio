@@ -1,11 +1,14 @@
 import {
+  clampTotalVideoDuration,
   estimateImageJobCostUsd,
   estimateVideoJobCostUsd,
   getVideoModelCapability,
+  planVideoSequenceSegments,
   validateImageJobCapabilities,
   validateVideoJobCapabilities,
   type ImageAspectRatio,
   type ImageResolution,
+  type PlannedVideoSegment,
   type VideoAspectRatio,
   type VideoDuration,
   type VideoMode,
@@ -25,7 +28,10 @@ import type { RuntimeContext } from "@/lib/platform/env";
 import { GeminiImageProvider } from "@/lib/providers/image/gemini-image-provider";
 import type { ImageProvider, ImageReferencePayload } from "@/lib/providers/image/types";
 import { KlingVideoProvider } from "@/lib/providers/video/kling-video-provider";
-import type { VideoProvider } from "@/lib/providers/video/types";
+import type {
+  OmniReferenceImageInput,
+  VideoProvider,
+} from "@/lib/providers/video/types";
 import { bytesToBase64, signPayloadToken } from "@/lib/security/crypto";
 import { logEvent } from "@/lib/security/logger";
 import { ssrfSafeFetch } from "@/lib/security/ssrf";
@@ -65,9 +71,15 @@ export interface CreateVideoJobInput {
   prompt: string;
   negativePrompt?: string;
   firstFrameAssetId?: string;
+  middleFrameAssetIds?: string[];
   lastFrameAssetId?: string;
+  secondImageAssetId?: string;
+  omniReferRefs?: Array<{ ref: string; roleLabel?: string }>;
+  effectScenes?: string[];
+  combineEffectsWithModel?: boolean;
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
+  dynamicRange?: "sdr" | "hdr";
   durationSeconds: VideoDuration;
   outputCount: number;
   nativeAudio?: boolean;
@@ -657,9 +669,20 @@ export class JobService {
     }
 
     let firstFrameAspectRatio: string | null = null;
-    if (input.mode === "image2video") {
+    const requiresFirstFrame =
+      input.mode === "image2video" ||
+      input.mode === "effects" ||
+      (input.mode === "omni" &&
+        !input.firstFrameAssetId &&
+        !(input.omniReferRefs && input.omniReferRefs.length > 0));
+
+    if (requiresFirstFrame || input.firstFrameAssetId) {
       if (!input.firstFrameAssetId) {
-        throw new Error("First frame image is required for Image-to-Video mode.");
+        throw new Error(
+          input.mode === "effects"
+            ? "An input image (First Frame) is required for Kling Video Effects."
+            : "First frame image is required for this video mode."
+        );
       }
       const frame = await this.db.getUserAssetById(input.firstFrameAssetId, input.userId);
       if (!frame) {
@@ -681,33 +704,69 @@ export class JobService {
       }
     }
 
+    if (input.secondImageAssetId) {
+      const sec = await this.db.getUserAssetById(input.secondImageAssetId, input.userId);
+      if (!sec) {
+        throw new Error("Selected second composite image asset not found.");
+      }
+    }
+
+    const totalRequestedDuration =
+      input.mode === "effects"
+        ? Math.min(60, Math.max(5, (input.effectScenes?.length || 1) * 5))
+        : clampTotalVideoDuration(input.durationSeconds, input.model);
+
     const capCheck = validateVideoJobCapabilities({
       model: input.model,
       mode: input.mode,
       aspectRatio: input.aspectRatio,
       resolution: input.resolution,
-      durationSeconds: input.durationSeconds,
+      durationSeconds: totalRequestedDuration,
       outputCount: input.outputCount,
       maxVideoCountLimit: this.ctx.env.maxVideoCount,
       nativeAudio: input.nativeAudio,
       multiShot: input.multiShot,
       hasTailFrame: Boolean(input.lastFrameAssetId),
       firstFrameAspectRatio,
+      effectScenes: input.effectScenes,
+      hasSecondImage: Boolean(input.secondImageAssetId || input.lastFrameAssetId),
     });
     if (!capCheck.ok) {
       throw new Error(capCheck.errors.join("; "));
     }
 
+    const baseSegments = planVideoSequenceSegments({
+      model: input.model,
+      mode: input.mode,
+      totalDurationSeconds: totalRequestedDuration,
+      effectScenes: input.effectScenes,
+      combineEffectsWithModel: input.combineEffectsWithModel,
+    });
+
+    // Build ordered item plans across requested outputCount variations (bounded safely to 12 sub-tasks max)
+    const itemPlans: Array<PlannedVideoSegment & { variationIndex: number }> = [];
+    for (let v = 0; v < input.outputCount; v += 1) {
+      for (const seg of baseSegments) {
+        if (itemPlans.length >= 12) break;
+        itemPlans.push({ ...seg, variationIndex: v });
+      }
+    }
+
+    const plannedTotalSecondsPerVideo = baseSegments.reduce(
+      (sum, s) => sum + s.durationSeconds,
+      0
+    );
+
     const jobId = crypto.randomUUID();
     const estimatedCostUsd = estimateVideoJobCostUsd(
       input.model,
       input.resolution,
-      input.durationSeconds,
+      plannedTotalSecondsPerVideo,
       input.outputCount
     );
 
     const items: Array<Omit<GenerationJobItemRecord, "createdAt" | "updatedAt">> =
-      Array.from({ length: input.outputCount }, (_, idx) => ({
+      itemPlans.map((plan, idx) => ({
         id: crypto.randomUUID(),
         jobId,
         userId: input.userId,
@@ -718,7 +777,7 @@ export class JobService {
         mimeType: null,
         actualWidth: null,
         actualHeight: null,
-        durationSeconds: input.durationSeconds,
+        durationSeconds: plan.durationSeconds,
         providerResultUrl: null,
         errorMessage: null,
       }));
@@ -727,7 +786,7 @@ export class JobService {
       {
         id: jobId,
         userId: input.userId,
-        jobType: input.mode === "image2video" ? "video_i2v" : "video_t2v",
+        jobType: input.mode === "text2video" ? "video_t2v" : "video_i2v",
         provider: this.videoProvider.name,
         model: input.model,
         idempotencyKey: input.idempotencyKey ?? null,
@@ -735,7 +794,11 @@ export class JobService {
           mode: input.mode,
           aspectRatio: input.aspectRatio,
           resolution: input.resolution,
-          durationSeconds: input.durationSeconds,
+          dynamicRange: input.dynamicRange ?? "sdr",
+          durationSeconds: plannedTotalSecondsPerVideo,
+          segmentCount: baseSegments.length,
+          effectScenes: input.effectScenes ?? [],
+          combineEffectsWithModel: Boolean(input.combineEffectsWithModel),
           nativeAudio: Boolean(input.nativeAudio),
           multiShot: Boolean(input.multiShot),
           cameraControl: input.cameraControl ?? "",
@@ -746,27 +809,47 @@ export class JobService {
           ...(input.firstFrameAssetId
             ? [{ role: "first_frame", assetId: input.firstFrameAssetId }]
             : []),
+          ...((input.middleFrameAssetIds ?? []).map((id) => ({
+            role: "middle_frame",
+            assetId: id,
+          }))),
           ...(input.lastFrameAssetId
             ? [{ role: "last_frame", assetId: input.lastFrameAssetId }]
             : []),
+          ...(input.secondImageAssetId
+            ? [{ role: "second_effect_image", assetId: input.secondImageAssetId }]
+            : []),
+          ...((input.omniReferRefs ?? []).map((r) => ({
+            role: r.roleLabel || "omni_ref",
+            ref: r.ref,
+          }))),
         ],
         options: {
           mode: input.mode,
-          durationSeconds: input.durationSeconds,
+          durationSeconds: plannedTotalSecondsPerVideo,
           firstFrameAssetId: input.firstFrameAssetId ?? null,
+          middleFrameAssetIds: input.middleFrameAssetIds ?? [],
           lastFrameAssetId: input.lastFrameAssetId ?? null,
+          secondImageAssetId: input.secondImageAssetId ?? null,
+          omniReferRefs: input.omniReferRefs ?? [],
+          effectScenes: input.effectScenes ?? [],
+          combineEffectsWithModel: Boolean(input.combineEffectsWithModel),
+          itemPlans,
+          dynamicRange: input.dynamicRange ?? "sdr",
           nativeAudio: Boolean(input.nativeAudio),
           multiShot: Boolean(input.multiShot),
           cameraControl: input.cameraControl ?? undefined,
           motionSpeed: input.motionSpeed ?? "normal",
-          qualityMode: input.qualityMode ?? (input.resolution === "720p" ? "std" : "pro"),
+          qualityMode:
+            input.qualityMode ??
+            (input.resolution === "720p" || input.resolution === "480p" ? "std" : "pro"),
           cfgScale: input.cfgScale,
           ...(input.options ?? {}),
         },
         aspectRatio: input.aspectRatio,
         requestedResolution: input.resolution,
         actualResolution: null,
-        outputCount: input.outputCount,
+        outputCount: items.length,
         status: "queued",
         progressPct: 5,
         providerTaskIds: [],
@@ -802,6 +885,244 @@ export class JobService {
     return this.storage.getExternalProviderReadUrl(storageKey, 1800);
   }
 
+  private async resolveRefOrAssetForKling(
+    userId: string,
+    refOrAssetId: string
+  ): Promise<string | undefined> {
+    if (!refOrAssetId) return undefined;
+    if (refOrAssetId.startsWith("atlas:") || refOrAssetId.startsWith("asset:")) {
+      const loaded = await this.resolveReferenceBytes(userId, refOrAssetId);
+      if (loaded.mimeType === "image/png" || loaded.mimeType === "image/jpeg") {
+        return bytesToBase64(loaded.bytes);
+      }
+      return undefined;
+    }
+
+    const asset = await this.db.getUserAssetById(refOrAssetId, userId);
+    if (!asset) return undefined;
+    return this.resolveFrameInputForKling(asset.storageKey, asset.mimeType);
+  }
+
+  private async prepareKlingSubmissionContext(job: GenerationJobRecord) {
+    const fallbackMode: VideoMode =
+      (job.options.mode as VideoMode | undefined) ??
+      (job.jobType === "video_t2v" ? "text2video" : "image2video");
+
+    let firstFrameUrl: string | undefined;
+    let lastFrameUrl: string | undefined;
+    let secondImageUrl: string | undefined;
+    const middleFrameUrls: string[] = [];
+    const referImageUrls: OmniReferenceImageInput[] = [];
+
+    if (job.options.firstFrameAssetId) {
+      const firstId = String(job.options.firstFrameAssetId);
+      const firstAsset = await this.db.getUserAssetById(firstId, job.userId);
+      if (!firstAsset && fallbackMode !== "text2video" && fallbackMode !== "omni") {
+        throw new Error("First frame asset missing during validation.");
+      }
+      if (firstAsset) {
+        firstFrameUrl = await this.resolveFrameInputForKling(
+          firstAsset.storageKey,
+          firstAsset.mimeType
+        );
+      }
+    }
+
+    if (Array.isArray(job.options.middleFrameAssetIds)) {
+      for (const midRaw of job.options.middleFrameAssetIds.slice(0, 6)) {
+        const resolved = await this.resolveRefOrAssetForKling(
+          job.userId,
+          String(midRaw)
+        );
+        if (resolved) middleFrameUrls.push(resolved);
+      }
+    }
+
+    if (job.options.lastFrameAssetId) {
+      const lastId = String(job.options.lastFrameAssetId);
+      const lastAsset = await this.db.getUserAssetById(lastId, job.userId);
+      if (lastAsset) {
+        lastFrameUrl = await this.resolveFrameInputForKling(
+          lastAsset.storageKey,
+          lastAsset.mimeType
+        );
+      }
+    }
+
+    if (job.options.secondImageAssetId) {
+      const secId = String(job.options.secondImageAssetId);
+      const secAsset = await this.db.getUserAssetById(secId, job.userId);
+      if (secAsset) {
+        secondImageUrl = await this.resolveFrameInputForKling(
+          secAsset.storageKey,
+          secAsset.mimeType
+        );
+      }
+    }
+
+    if (Array.isArray(job.options.omniReferRefs)) {
+      const rawRefs = job.options.omniReferRefs as Array<{
+        ref?: string;
+        roleLabel?: string;
+      }>;
+      for (let i = 0; i < Math.min(8, rawRefs.length); i += 1) {
+        const r = rawRefs[i];
+        if (!r?.ref) continue;
+        try {
+          const urlOrB64 = await this.resolveRefOrAssetForKling(job.userId, r.ref);
+          if (urlOrB64) {
+            referImageUrls.push({
+              url: urlOrB64,
+              id: `ref_${i + 1}`,
+              roleLabel: r.roleLabel,
+            });
+          }
+        } catch {
+          // Skip non-PNG/JPEG or unreachable optional reference without failing job
+        }
+      }
+    }
+
+    let callbackUrl: string | undefined;
+    if (
+      this.ctx.env.appUrl.startsWith("https://") &&
+      !this.ctx.env.appUrl.includes("localhost")
+    ) {
+      const hookToken = await signPayloadToken(
+        {
+          purpose: "kling_webhook",
+          jobId: job.id,
+          exp: Math.floor(Date.now() / 1000) + 86400,
+        },
+        this.ctx.env.authSecret
+      );
+      callbackUrl = `${this.ctx.env.appUrl}/api/webhooks/kling?token=${encodeURIComponent(hookToken)}`;
+    }
+
+    return {
+      fallbackMode,
+      firstFrameUrl,
+      middleFrameUrls,
+      lastFrameUrl,
+      secondImageUrl,
+      referImageUrls,
+      callbackUrl,
+    };
+  }
+
+  private getPlannedSegmentForItem(
+    job: GenerationJobRecord,
+    item: GenerationJobItemRecord
+  ): PlannedVideoSegment {
+    const plans = Array.isArray(job.options.itemPlans)
+      ? (job.options.itemPlans as PlannedVideoSegment[])
+      : [];
+    const found = plans[item.itemIndex];
+    if (found) return found;
+
+    const fallbackMode: VideoMode =
+      (job.options.mode as VideoMode | undefined) ??
+      (job.jobType === "video_t2v" ? "text2video" : "image2video");
+    return {
+      segmentIndex: item.itemIndex,
+      totalSegments: 1,
+      segmentKind: fallbackMode === "effects" ? "effect_template" : "model_generation",
+      mode: fallbackMode,
+      durationSeconds: Number(item.durationSeconds ?? job.options.durationSeconds ?? 5),
+      promptSuffix: "",
+      label: `Segment ${item.itemIndex + 1}`,
+    };
+  }
+
+  private async submitNextQueuedVideoItems(
+    job: GenerationJobRecord,
+    items: GenerationJobItemRecord[],
+    maxInFlight = 2
+  ): Promise<{ newlySubmittedIds: string[]; submitErrors: number; lastErrorMessage: string }> {
+    const activeInFlight = items.filter(
+      (i) => i.status === "processing" || i.status === "downloading"
+    ).length;
+    const availableSlots = Math.max(0, maxInFlight - activeInFlight);
+    const queuedItems = items
+      .filter((i) => i.status === "queued" && !i.providerTaskId)
+      .slice(0, availableSlots);
+
+    if (queuedItems.length === 0) {
+      return { newlySubmittedIds: [], submitErrors: 0, lastErrorMessage: "" };
+    }
+
+    const ctxMedia = await this.prepareKlingSubmissionContext(job);
+    const newlySubmittedIds: string[] = [];
+    let submitErrors = 0;
+    let lastErrorMessage = "";
+
+    for (const item of queuedItems) {
+      const seg = this.getPlannedSegmentForItem(job, item);
+      const segPrompt = seg.promptSuffix
+        ? `${job.promptText.trim()} ${seg.promptSuffix}`
+        : job.promptText.trim();
+
+      // Distribute keyframes naturally across multi-act sequences
+      const isFirstModelAct =
+        seg.segmentIndex === 0 ||
+        (seg.segmentKind === "model_generation" && seg.segmentIndex <= 1);
+      const isFinalAct = seg.segmentIndex === seg.totalSegments - 1;
+      const segFirstFrame =
+        !isFirstModelAct && ctxMedia.middleFrameUrls.length > 0
+          ? ctxMedia.middleFrameUrls[
+              Math.min(ctxMedia.middleFrameUrls.length - 1, seg.segmentIndex - 1)
+            ]
+          : ctxMedia.firstFrameUrl;
+      const segMiddleFrames =
+        seg.totalSegments === 1 ? ctxMedia.middleFrameUrls : undefined;
+      const segLastFrame = isFinalAct ? ctxMedia.lastFrameUrl : undefined;
+
+      try {
+        const submitted = await this.videoProvider.submitVideoTask({
+          model: job.model,
+          mode: seg.mode,
+          prompt: segPrompt,
+          negativePrompt: job.negativePrompt || undefined,
+          firstFrameUrl: segFirstFrame,
+          middleFrameUrls: segMiddleFrames,
+          lastFrameUrl: segLastFrame,
+          secondImageUrl: ctxMedia.secondImageUrl || ctxMedia.lastFrameUrl,
+          referImageUrls: ctxMedia.referImageUrls,
+          effectScene: seg.effectScene,
+          aspectRatio: job.aspectRatio as VideoAspectRatio,
+          resolution: job.requestedResolution as VideoResolution,
+          dynamicRange: job.options.dynamicRange === "hdr" ? "hdr" : "sdr",
+          durationSeconds: seg.durationSeconds,
+          nativeAudio: Boolean(job.options.nativeAudio),
+          multiShot: Boolean(job.options.multiShot),
+          cameraControl: job.options.cameraControl
+            ? String(job.options.cameraControl)
+            : undefined,
+          qualityMode: job.options.qualityMode === "std" ? "std" : "pro",
+          cfgScale:
+            typeof job.options.cfgScale === "number"
+              ? job.options.cfgScale
+              : undefined,
+          callbackUrl: ctxMedia.callbackUrl,
+        });
+        newlySubmittedIds.push(submitted.taskId);
+        await this.db.updateJobItem(item.id, {
+          providerTaskId: submitted.taskId,
+          status: "processing",
+        });
+      } catch (err) {
+        submitErrors += 1;
+        lastErrorMessage = err instanceof Error ? err.message : String(err);
+        await this.db.updateJobItem(item.id, {
+          status: "failed",
+          errorMessage: lastErrorMessage,
+        });
+      }
+    }
+
+    return { newlySubmittedIds, submitErrors, lastErrorMessage };
+  }
+
   async submitVideoJob(
     jobId: string,
     opts?: { alreadyClaimed?: boolean }
@@ -820,99 +1141,16 @@ export class JobService {
     const { job, items } = record;
 
     try {
-      const mode: VideoMode =
-        job.jobType === "video_i2v" ? "image2video" : "text2video";
-      let firstFrameUrl: string | undefined;
-      let lastFrameUrl: string | undefined;
-
-      if (mode === "image2video") {
-        const firstId = String(job.options.firstFrameAssetId ?? "");
-        const firstAsset = await this.db.getUserAssetById(firstId, job.userId);
-        if (!firstAsset) {
-          throw new Error("First frame asset missing during validation.");
-        }
-        firstFrameUrl = await this.resolveFrameInputForKling(
-          firstAsset.storageKey,
-          firstAsset.mimeType
-        );
-      }
-
-      if (job.options.lastFrameAssetId) {
-        const lastId = String(job.options.lastFrameAssetId);
-        const lastAsset = await this.db.getUserAssetById(lastId, job.userId);
-        if (lastAsset) {
-          lastFrameUrl = await this.resolveFrameInputForKling(
-            lastAsset.storageKey,
-            lastAsset.mimeType
-          );
-        }
-      }
-
       await this.db.updateJob(jobId, { status: "submitting", progressPct: 18 });
 
-      let callbackUrl: string | undefined;
-      if (
-        this.ctx.env.appUrl.startsWith("https://") &&
-        !this.ctx.env.appUrl.includes("localhost")
-      ) {
-        const hookToken = await signPayloadToken(
-          {
-            purpose: "kling_webhook",
-            jobId,
-            exp: Math.floor(Date.now() / 1000) + 86400,
-          },
-          this.ctx.env.authSecret
-        );
-        callbackUrl = `${this.ctx.env.appUrl}/api/webhooks/kling?token=${encodeURIComponent(hookToken)}`;
-      }
+      const { newlySubmittedIds, submitErrors, lastErrorMessage } =
+        await this.submitNextQueuedVideoItems(job, items, 2);
 
-      const taskIds: string[] = [];
-      let submitErrors = 0;
-      let lastErrorMessage = "";
+      const refreshed = await this.db.getJobById(jobId);
+      const stillQueued =
+        refreshed?.items.filter((i) => i.status === "queued").length ?? 0;
 
-      for (const item of items) {
-        try {
-          const submitted = await this.videoProvider.submitVideoTask({
-            model: job.model,
-            mode,
-            prompt: job.promptText,
-            negativePrompt: job.negativePrompt || undefined,
-            firstFrameUrl,
-            lastFrameUrl,
-            aspectRatio: job.aspectRatio as VideoAspectRatio,
-            resolution: job.requestedResolution as VideoResolution,
-            durationSeconds: Number(
-              job.options.durationSeconds ?? item.durationSeconds ?? 5
-            ) as VideoDuration,
-            nativeAudio: Boolean(job.options.nativeAudio),
-            multiShot: Boolean(job.options.multiShot),
-            cameraControl: job.options.cameraControl
-              ? String(job.options.cameraControl)
-              : undefined,
-            qualityMode:
-              job.options.qualityMode === "std" ? "std" : "pro",
-            cfgScale:
-              typeof job.options.cfgScale === "number"
-                ? job.options.cfgScale
-                : undefined,
-            callbackUrl,
-          });
-          taskIds.push(submitted.taskId);
-          await this.db.updateJobItem(item.id, {
-            providerTaskId: submitted.taskId,
-            status: "processing",
-          });
-        } catch (err) {
-          submitErrors += 1;
-          lastErrorMessage = err instanceof Error ? err.message : String(err);
-          await this.db.updateJobItem(item.id, {
-            status: "failed",
-            errorMessage: lastErrorMessage,
-          });
-        }
-      }
-
-      if (taskIds.length === 0) {
+      if (newlySubmittedIds.length === 0 && stillQueued === 0) {
         await this.db.updateJob(jobId, {
           status: "failed",
           progressPct: 100,
@@ -925,8 +1163,8 @@ export class JobService {
 
       await this.db.updateJob(jobId, {
         status: "processing",
-        progressPct: 35,
-        providerTaskIds: taskIds,
+        progressPct: 30,
+        providerTaskIds: [...job.providerTaskIds, ...newlySubmittedIds],
         nextPollAt: new Date(Date.now() + this.ctx.env.jobPollIntervalMs).toISOString(),
         errorMessage:
           submitErrors > 0 ? `${submitErrors} sub-task(s) failed to submit.` : null,
@@ -980,9 +1218,6 @@ export class JobService {
       return;
     }
 
-    const mode: VideoMode =
-      job.jobType === "video_i2v" ? "image2video" : "text2video";
-
     let completedItems = 0;
     let activeItems = 0;
 
@@ -998,8 +1233,13 @@ export class JobService {
         continue;
       }
 
+      const segPlan = this.getPlannedSegmentForItem(job, item);
+
       try {
-        const res = await this.videoProvider.queryVideoTask(mode, item.providerTaskId);
+        const res = await this.videoProvider.queryVideoTask(
+          segPlan.mode,
+          item.providerTaskId
+        );
         if (res.status === "completed" && res.videoUrl) {
           await this.db.updateJob(jobId, { status: "downloading", progressPct: 80 });
           await this.downloadAndStoreVideoItem(job, item, res.videoUrl, res.durationSeconds);
@@ -1022,10 +1262,38 @@ export class JobService {
       }
     }
 
+    // Pipeline remaining queued segments (2 at a time) so up-to-60s multi-segment jobs never hit parallel rate limits
+    const afterPoll = await this.db.getJobById(jobId);
+    const remainingQueued =
+      afterPoll?.items.filter((i) => i.status === "queued" && !i.providerTaskId) ?? [];
+    let allTaskIds = afterPoll?.job.providerTaskIds ?? job.providerTaskIds;
+
+    if (afterPoll && remainingQueued.length > 0 && activeItems < 2) {
+      const nextBatch = await this.submitNextQueuedVideoItems(
+        afterPoll.job,
+        afterPoll.items,
+        2
+      );
+      if (nextBatch.newlySubmittedIds.length > 0) {
+        activeItems += nextBatch.newlySubmittedIds.length;
+        allTaskIds = [...allTaskIds, ...nextBatch.newlySubmittedIds];
+      }
+      const postSub = await this.db.getJobById(jobId);
+      const stillWaiting =
+        postSub?.items.filter((i) => i.status === "queued" && !i.providerTaskId)
+          .length ?? 0;
+      if (stillWaiting > 0) {
+        activeItems += stillWaiting;
+      }
+    } else if (remainingQueued.length > 0) {
+      activeItems += remainingQueued.length;
+    }
+
     if (activeItems > 0) {
       await this.db.updateJob(jobId, {
         status: "processing",
-        progressPct: Math.min(75, 35 + Math.round((completedItems / items.length) * 40)),
+        providerTaskIds: allTaskIds,
+        progressPct: Math.min(78, 30 + Math.round((completedItems / items.length) * 48)),
         nextPollAt: new Date(Date.now() + this.ctx.env.jobPollIntervalMs).toISOString(),
       });
       return;

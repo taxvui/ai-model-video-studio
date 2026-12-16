@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
-import { clampToSupportedVideoDuration } from "@/lib/capabilities/matrix";
+import { clampTotalVideoDuration } from "@/lib/capabilities/matrix";
 import { uploadStudioAsset } from "@/lib/client/upload-asset";
 import { VIDEO_IDEA_CATEGORIES } from "@/lib/ideas/generator";
 
@@ -282,7 +282,7 @@ export default function IdeasStudioPage() {
       videoPrompt: idea.promptEn,
       videoNegativePrompt: idea.negativePrompt,
       videoAspectRatio: idea.recommendedAspectRatio,
-      videoDurationSeconds: clampToSupportedVideoDuration(idea.durationSeconds, klingModel),
+      videoDurationSeconds: clampTotalVideoDuration(idea.durationSeconds, klingModel),
       videoVoiceover: idea.voiceoverScript,
     });
     router.push("/studio/video");

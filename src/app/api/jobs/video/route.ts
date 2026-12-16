@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
 import {
-  clampToSupportedVideoDuration,
+  clampTotalVideoDuration,
   getVideoModelCapability,
   type VideoAspectRatio,
   type VideoResolution,
@@ -14,17 +14,31 @@ import { checkRateLimit } from "@/lib/security/rate-limit";
 
 const CreateVideoJobSchema = z.object({
   idempotencyKey: z.string().min(4).max(120).optional(),
-  mode: z.enum(["image2video", "text2video"]).default("image2video"),
+  mode: z.enum(["image2video", "omni", "text2video", "effects"]).default("image2video"),
   model: z.string().min(1).optional(),
-  prompt: z.string().min(3).max(2500),
-  negativePrompt: z.string().max(1000).optional(),
+  prompt: z.string().max(12000).default(""),
+  negativePrompt: z.string().max(1500).optional(),
   firstFrameAssetId: z.string().optional(),
+  middleFrameAssetIds: z.array(z.string()).max(8).optional(),
   lastFrameAssetId: z.string().optional(),
+  secondImageAssetId: z.string().optional(),
+  omniReferRefs: z
+    .array(
+      z.object({
+        ref: z.string().min(1).max(200),
+        roleLabel: z.string().max(160).optional(),
+      })
+    )
+    .max(8)
+    .optional(),
+  effectScenes: z.array(z.string().min(1).max(120)).max(12).optional(),
+  combineEffectsWithModel: z.boolean().default(false),
   aspectRatio: z
     .enum(["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"])
     .default("9:16"),
-  resolution: z.enum(["720p", "1080p", "4k"]).default("1080p"),
-  durationSeconds: z.number().int().min(3).max(30).default(5),
+  resolution: z.enum(["480p", "720p", "1080p", "4k"]).default("1080p"),
+  dynamicRange: z.enum(["sdr", "hdr"]).default("sdr"),
+  durationSeconds: z.number().int().min(3).max(60).default(10),
   outputCount: z.number().int().min(1).max(4).default(1),
   nativeAudio: z.boolean().default(false),
   multiShot: z.boolean().default(false),
@@ -45,7 +59,7 @@ export async function POST(req: Request) {
   if (!authRes.ok) return authRes.response;
   const { ctx, db, storage, user } = authRes.value;
 
-  const rl = await checkRateLimit(db, "jobs_video", user.id, 10, 60_000);
+  const rl = await checkRateLimit(db, "jobs_video", user.id, 12, 60_000);
   if (!rl.allowed) {
     return apiError("Video generation rate limit exceeded. Please wait a minute.", 429);
   }
@@ -58,9 +72,13 @@ export async function POST(req: Request) {
   if (!parsed.ok) return parsed.response;
 
   const data = parsed.data;
+  if (data.mode !== "effects" && data.prompt.trim().length < 3) {
+    return apiError("Prompt must be at least 3 characters.", 400);
+  }
+
   const model = data.model || ctx.env.klingVideoModel;
   const cap = getVideoModelCapability(model);
-  const safeDuration = clampToSupportedVideoDuration(data.durationSeconds, model);
+  const safeDuration = clampTotalVideoDuration(data.durationSeconds, model);
   const safeAspectRatio: VideoAspectRatio = cap.supportedAspectRatios.includes(
     data.aspectRatio
   )
@@ -74,7 +92,7 @@ export async function POST(req: Request) {
 
   const cameraCue = describeKlingCameraMovement(data.cameraControl);
   const enrichedPrompt = [
-    data.prompt.trim(),
+    data.prompt.trim() || "Commercial video effect showcase.",
     cameraCue,
     data.modelMotion ? `Subject motion: ${data.modelMotion.trim()}.` : "",
     data.expression ? `Facial expression: ${data.expression.trim()}.` : "",
@@ -97,9 +115,15 @@ export async function POST(req: Request) {
       prompt: enrichedPrompt,
       negativePrompt: data.negativePrompt,
       firstFrameAssetId: data.firstFrameAssetId,
+      middleFrameAssetIds: data.middleFrameAssetIds,
       lastFrameAssetId: data.lastFrameAssetId,
+      secondImageAssetId: data.secondImageAssetId,
+      omniReferRefs: data.omniReferRefs,
+      effectScenes: data.effectScenes,
+      combineEffectsWithModel: data.combineEffectsWithModel,
       aspectRatio: safeAspectRatio,
       resolution: safeResolution,
+      dynamicRange: data.dynamicRange,
       durationSeconds: safeDuration,
       outputCount: data.outputCount,
       nativeAudio: data.nativeAudio,

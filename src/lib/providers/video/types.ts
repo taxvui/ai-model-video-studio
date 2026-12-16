@@ -6,15 +6,28 @@ import type {
 } from "@/lib/capabilities/matrix";
 import type { ProviderHealthResult } from "@/lib/providers/image/types";
 
+export interface OmniReferenceImageInput {
+  url: string;
+  id?: string;
+  roleLabel?: string;
+}
+
 export interface SubmitVideoTaskRequest {
   model: string;
   mode: VideoMode;
   prompt: string;
   negativePrompt?: string;
   firstFrameUrl?: string;
+  middleFrameUrls?: string[];
   lastFrameUrl?: string;
+  referImageUrls?: OmniReferenceImageInput[];
+  /** For Kling Video Effects (POST /v1/videos/effects) */
+  effectScene?: string;
+  /** Second portrait/image for Dual-Image composite effect templates */
+  secondImageUrl?: string;
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
+  dynamicRange?: "sdr" | "hdr";
   durationSeconds: VideoDuration;
   nativeAudio?: boolean;
   multiShot?: boolean;
@@ -41,6 +54,7 @@ export interface QueryVideoTaskResult {
   status: NormalizedProviderVideoStatus;
   rawStatus: string;
   videoUrl?: string;
+  providerVideoId?: string;
   durationSeconds?: number;
   errorMessage?: string;
   actualCostUsd?: number;

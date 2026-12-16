@@ -1,15 +1,26 @@
+import { getKlingEffectTemplate } from "./kling-effects";
+
 export type ImageAspectRatio = "1:1" | "9:16" | "16:9" | "4:3" | "3:4" | "3:2" | "21:9";
 export type ImageResolution = "Auto" | "1K" | "2K" | "4K" | "8K";
 
 export type VideoAspectRatio = "9:16" | "16:9" | "1:1" | "4:3" | "3:4" | "21:9";
-export type VideoResolution = "720p" | "1080p" | "4k";
-export type VideoDuration = 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
-export type VideoMode = "image2video" | "text2video";
+export type VideoResolution = "480p" | "720p" | "1080p" | "4k";
+export type VideoDuration = number; // Supports 3..60 seconds (single-pass up to 45s + multi-segment sequence up to 60s)
+export type VideoMode = "image2video" | "omni" | "text2video" | "effects";
 
-export const KLING_EXTENDED_DURATIONS: VideoDuration[] = [
+export const MAX_TOTAL_VIDEO_DURATION_SECONDS = 60;
+export const QUICK_VIDEO_DURATION_PRESETS = [5, 10, 15, 20, 30, 45, 60] as const;
+
+export const KLING_EXTENDED_DURATIONS: number[] = [
   3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 ];
-export const KLING_STANDARD_DURATIONS: VideoDuration[] = [5, 10];
+export const KLING_STANDARD_DURATIONS: number[] = [5, 10];
+
+function rangeInts(min: number, max: number): number[] {
+  const out: number[] = [];
+  for (let i = min; i <= max; i += 1) out.push(i);
+  return out;
+}
 
 export interface AspectRatioSpec {
   id: ImageAspectRatio;
@@ -183,18 +194,32 @@ export const IMAGE_MODEL_CAPABILITIES: Record<string, ImageModelCapability> = {
   },
 };
 
+export type KlingApiProtocol = "modern" | "legacy_v1" | "effects";
+
 export interface VideoModelCapability {
   id: string;
   displayName: string;
   provider: "kling";
+  apiProtocol: KlingApiProtocol;
+  modernSlug?: string;
+  legacyModelName?: string;
+  legacyImpliedMode?: "std" | "pro";
   supportedModes: VideoMode[];
   supportedAspectRatios: VideoAspectRatio[];
   firstFrameLocksAspectRatioOnI2V: boolean;
   supportedResolutions: VideoResolution[];
-  supportedDurations: VideoDuration[];
+  /** Native single-pass allowed durations on Kling API */
+  supportedDurations: number[];
+  minSinglePassDuration: number;
+  maxSinglePassDuration: number;
+  /** Maximum total video sequence duration via multi-segment / template chaining */
+  maxTotalDuration: number;
   supportsNativeAudio: boolean;
   supportsMultiShot: boolean;
   supportsTailFrame: boolean;
+  supportsMiddleFrames: boolean;
+  supportsOmniRefs: boolean;
+  supportsHdr: boolean;
   supportsCameraControl: boolean;
   supportsMultiVideoInSingleRequest: boolean;
   allowedPayloadFields: string[];
@@ -204,59 +229,125 @@ export interface VideoModelCapability {
 }
 
 export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
-  "kling-4.0": {
-    id: "kling-4.0",
-    displayName: "Kling 4.0 / v3 Pro (Singapore REST)",
+  "kling-4.5-preview": {
+    id: "kling-4.5-preview",
+    displayName: "Kling 4.5 Preview (Native 45s · Extended 60s)",
     provider: "kling",
-    supportedModes: ["image2video", "text2video"],
-    supportedAspectRatios: ["9:16", "16:9", "1:1"],
-    firstFrameLocksAspectRatioOnI2V: true,
-    supportedResolutions: ["720p", "1080p"],
-    supportedDurations: KLING_EXTENDED_DURATIONS,
+    apiProtocol: "modern",
+    modernSlug: "kling-4.5-preview",
+    legacyModelName: "kling-v3",
+    supportedModes: ["image2video", "text2video", "effects"],
+    supportedAspectRatios: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
+    firstFrameLocksAspectRatioOnI2V: false,
+    supportedResolutions: ["480p", "1080p"],
+    supportedDurations: rangeInts(3, 45),
+    minSinglePassDuration: 3,
+    maxSinglePassDuration: 45,
+    maxTotalDuration: 60,
     supportsNativeAudio: true,
     supportsMultiShot: true,
     supportsTailFrame: true,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: false,
+    supportsHdr: false,
     supportsCameraControl: true,
     supportsMultiVideoInSingleRequest: false,
-    allowedPayloadFields: [
-      "model_name",
-      "prompt",
-      "negative_prompt",
-      "image",
-      "image_tail",
-      "duration",
-      "aspect_ratio",
-      "mode",
-      "sound",
-      "multi_shot",
-      "shot_type",
-      "camera_control",
-      "cfg_scale",
-      "callback_url",
-    ],
-    estimatedCostPerSecondUsd: { "720p": 0.05, "1080p": 0.08, "4k": 0.16 },
+    allowedPayloadFields: ["contents", "prompt", "settings", "options"],
+    estimatedCostPerSecondUsd: { "480p": 0.03, "720p": 0.05, "1080p": 0.09, "4k": 0.16 },
     notesVi:
-      "Hỗ trợ Image-to-Video & Text-to-Video, thời lượng tùy chỉnh 3–15 giây (giới hạn Kling REST API v1), 720p/1080p, Native Audio, Multi-shot và Last Frame.",
+      "Thế hệ mới nhất: render liền mạch tới 45 giây chỉ trong 1 pass (hoặc nối cảnh 60 giây), hỗ trợ 480p Draft & 1080p, First/Last Frame, âm thanh gốc & kết hợp 228 mẫu hiệu ứng.",
     notesEn:
-      "Supports Image-to-Video & Text-to-Video, custom 3–15s durations (Kling REST API v1 limit), 720p/1080p, Native Audio, Multi-shot, and Last Frame.",
+      "Latest preview: up to 45s in a single native pass (or 60s multi-act sequence), 480p Draft & 1080p, First/Last Frame, native audio & 228 effect templates.",
+  },
+  "kling-4.0": {
+    id: "kling-4.0",
+    displayName: "Kling 4.0 (Native 30s · 4K HDR · Omni · Extended 60s)",
+    provider: "kling",
+    apiProtocol: "modern",
+    modernSlug: "kling-4.0",
+    legacyModelName: "kling-v3",
+    supportedModes: ["image2video", "omni", "text2video", "effects"],
+    supportedAspectRatios: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
+    firstFrameLocksAspectRatioOnI2V: false,
+    supportedResolutions: ["720p", "1080p", "4k"],
+    supportedDurations: rangeInts(3, 30),
+    minSinglePassDuration: 3,
+    maxSinglePassDuration: 30,
+    maxTotalDuration: 60,
+    supportsNativeAudio: true,
+    supportsMultiShot: true,
+    supportsTailFrame: true,
+    supportsMiddleFrames: true,
+    supportsOmniRefs: true,
+    supportsHdr: true,
+    supportsCameraControl: true,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["contents", "prompt", "settings", "options"],
+    estimatedCostPerSecondUsd: { "480p": 0.04, "720p": 0.05, "1080p": 0.08, "4k": 0.16 },
+    notesVi:
+      "Flagship Kling 4.0: 3–30 giây gốc/pass (mở rộng nối cảnh 60 giây), 720p/1080p/4K + 10-bit HDR, Multi-Keyframes (First/Middle/Last), Omni đa ảnh tham chiếu & 228 mẫu hiệu ứng.",
+    notesEn:
+      "Flagship Kling 4.0: 3–30s native per pass (up to 60s extended sequence), 720p/1080p/4K + 10-bit HDR, First/Middle/Last keyframes, Omni multi-reference & 228 effect templates.",
+  },
+  "kling-4.0-flash": {
+    id: "kling-4.0-flash",
+    displayName: "Kling 4.0 Flash (Fast Native 20s · Omni · Extended 60s)",
+    provider: "kling",
+    apiProtocol: "modern",
+    modernSlug: "kling-4.0-flash",
+    legacyModelName: "kling-v3",
+    supportedModes: ["image2video", "omni", "text2video", "effects"],
+    supportedAspectRatios: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
+    firstFrameLocksAspectRatioOnI2V: false,
+    supportedResolutions: ["720p"],
+    supportedDurations: rangeInts(3, 20),
+    minSinglePassDuration: 3,
+    maxSinglePassDuration: 20,
+    maxTotalDuration: 60,
+    supportsNativeAudio: true,
+    supportsMultiShot: true,
+    supportsTailFrame: false,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: true,
+    supportsHdr: false,
+    supportsCameraControl: true,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["contents", "prompt", "settings", "options"],
+    estimatedCostPerSecondUsd: { "480p": 0.03, "720p": 0.035, "1080p": 0.05, "4k": 0 },
+    notesVi:
+      "Tốc độ cao & tiết kiệm: 3–20 giây gốc/pass (tới 60 giây nối cảnh), hỗ trợ Omni đa ảnh tham chiếu & âm thanh gốc ở 720p.",
+    notesEn:
+      "Fast & cost-efficient: 3–20s native per pass (up to 60s extended), Omni multi-image reference & native audio at 720p.",
   },
   "kling-v3": {
     id: "kling-v3",
-    displayName: "Kling v3",
+    displayName: "Kling 3.0 (Native 15s · 4K · Audio & Multi-shot · Extended 60s)",
     provider: "kling",
-    supportedModes: ["image2video", "text2video"],
+    apiProtocol: "modern",
+    modernSlug: "kling-3.0",
+    legacyModelName: "kling-v3",
+    supportedModes: ["image2video", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: true,
-    supportedResolutions: ["720p", "1080p"],
+    supportedResolutions: ["720p", "1080p", "4k"],
     supportedDurations: KLING_EXTENDED_DURATIONS,
+    minSinglePassDuration: 3,
+    maxSinglePassDuration: 15,
+    maxTotalDuration: 60,
     supportsNativeAudio: true,
     supportsMultiShot: true,
     supportsTailFrame: true,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: false,
+    supportsHdr: false,
     supportsCameraControl: true,
     supportsMultiVideoInSingleRequest: false,
     allowedPayloadFields: [
-      "model_name",
+      "contents",
       "prompt",
+      "settings",
+      "options",
+      "model_name",
       "negative_prompt",
       "image",
       "image_tail",
@@ -266,28 +357,127 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
       "sound",
       "multi_shot",
       "shot_type",
-      "camera_control",
       "cfg_scale",
       "callback_url",
     ],
-    estimatedCostPerSecondUsd: { "720p": 0.04, "1080p": 0.07, "4k": 0 },
+    estimatedCostPerSecondUsd: { "480p": 0.03, "720p": 0.04, "1080p": 0.07, "4k": 0.14 },
     notesVi:
-      "Image-to-Video giữ tỷ lệ theo ảnh First Frame. Hỗ trợ 720p/1080p, 5–15s, âm thanh gốc và Multi-shot.",
+      "Kling 3.0: 3–15s gốc/pass (tới 60s nối cảnh), hỗ trợ 720p/1080p/4K, âm thanh gốc, Multi-shot & Last Frame.",
     notesEn:
-      "Image-to-Video follows first-frame ratio. Supports 720p/1080p, 5–15s, native audio, and multi-shot.",
+      "Kling 3.0: 3–15s native per pass (up to 60s sequence), 720p/1080p/4K, native audio, multi-shot & last frame.",
   },
-  "kling-v2.6-pro": {
-    id: "kling-v2.6-pro",
-    displayName: "Kling v2.6 Pro",
+  "kling-3.0-omni": {
+    id: "kling-3.0-omni",
+    displayName: "Kling 3.0 Omni (Multimodal Reference 15s · Extended 60s)",
     provider: "kling",
-    supportedModes: ["image2video", "text2video"],
+    apiProtocol: "modern",
+    modernSlug: "kling-3.0-omni",
+    legacyModelName: "kling-v3",
+    supportedModes: ["omni", "image2video", "text2video", "effects"],
+    supportedAspectRatios: ["9:16", "16:9", "1:1"],
+    firstFrameLocksAspectRatioOnI2V: false,
+    supportedResolutions: ["720p", "1080p", "4k"],
+    supportedDurations: KLING_EXTENDED_DURATIONS,
+    minSinglePassDuration: 3,
+    maxSinglePassDuration: 15,
+    maxTotalDuration: 60,
+    supportsNativeAudio: true,
+    supportsMultiShot: true,
+    supportsTailFrame: true,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: true,
+    supportsHdr: false,
+    supportsCameraControl: true,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["contents", "settings", "options"],
+    estimatedCostPerSecondUsd: { "480p": 0.035, "720p": 0.045, "1080p": 0.075, "4k": 0.15 },
+    notesVi:
+      "Kling 3.0 Omni: tổng hợp đồng thời ảnh Người mẫu + Trang phục + Sản phẩm + First/Last Frame (3–15s/pass, nối cảnh tới 60s).",
+    notesEn:
+      "Kling 3.0 Omni: combines Model + Outfit + Product reference images with First/Last frames (3–15s/pass, up to 60s sequence).",
+  },
+  "kling-3.0-turbo": {
+    id: "kling-3.0-turbo",
+    displayName: "Kling 3.0 Turbo (Fast 15s · Extended 60s)",
+    provider: "kling",
+    apiProtocol: "modern",
+    modernSlug: "kling-3.0-turbo",
+    legacyModelName: "kling-v3",
+    supportedModes: ["image2video", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p", "1080p"],
-    supportedDurations: [5, 10],
+    supportedDurations: KLING_EXTENDED_DURATIONS,
+    minSinglePassDuration: 3,
+    maxSinglePassDuration: 15,
+    maxTotalDuration: 60,
+    supportsNativeAudio: true,
+    supportsMultiShot: true,
+    supportsTailFrame: false,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: false,
+    supportsHdr: false,
+    supportsCameraControl: true,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["contents", "prompt", "settings", "options"],
+    estimatedCostPerSecondUsd: { "480p": 0.025, "720p": 0.03, "1080p": 0.055, "4k": 0 },
+    notesVi:
+      "Kling 3.0 Turbo: tốc độ render nhanh, chi phí tối ưu (3–15s/pass, nối cảnh tới 60s, 720p/1080p).",
+    notesEn:
+      "Kling 3.0 Turbo: fast rendering and high value (3–15s/pass, up to 60s sequence, 720p/1080p).",
+  },
+  "kling-o1": {
+    id: "kling-o1",
+    displayName: "Kling O1 (Unified Multimodal 10s · Extended 60s)",
+    provider: "kling",
+    apiProtocol: "modern",
+    modernSlug: "kling-o1",
+    legacyModelName: "kling-v2-6",
+    supportedModes: ["omni", "image2video", "effects"],
+    supportedAspectRatios: ["9:16", "16:9", "1:1"],
+    firstFrameLocksAspectRatioOnI2V: false,
+    supportedResolutions: ["720p", "1080p"],
+    supportedDurations: rangeInts(3, 10),
+    minSinglePassDuration: 3,
+    maxSinglePassDuration: 10,
+    maxTotalDuration: 60,
+    supportsNativeAudio: false,
+    supportsMultiShot: true,
+    supportsTailFrame: false,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: true,
+    supportsHdr: false,
+    supportsCameraControl: true,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["contents", "settings", "options"],
+    estimatedCostPerSecondUsd: { "480p": 0.03, "720p": 0.04, "1080p": 0.07, "4k": 0 },
+    notesVi:
+      "Kling O1: độ nhất quán nhân vật & sản phẩm rất cao qua cơ chế Omni đa tham chiếu (3–10s/pass, nối cảnh tới 60s).",
+    notesEn:
+      "Kling O1: unified multimodal consistency for character & product references (3–10s/pass, up to 60s sequence).",
+  },
+  "kling-v2.6-pro": {
+    id: "kling-v2.6-pro",
+    displayName: "Kling 2.6 Pro (5s/10s · Extended 60s)",
+    provider: "kling",
+    apiProtocol: "legacy_v1",
+    modernSlug: "kling-2.6",
+    legacyModelName: "kling-v2-6",
+    legacyImpliedMode: "pro",
+    supportedModes: ["image2video", "text2video", "effects"],
+    supportedAspectRatios: ["9:16", "16:9", "1:1"],
+    firstFrameLocksAspectRatioOnI2V: true,
+    supportedResolutions: ["720p", "1080p"],
+    supportedDurations: KLING_STANDARD_DURATIONS,
+    minSinglePassDuration: 5,
+    maxSinglePassDuration: 10,
+    maxTotalDuration: 60,
     supportsNativeAudio: false,
     supportsMultiShot: false,
     supportsTailFrame: true,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: false,
+    supportsHdr: false,
     supportsCameraControl: true,
     supportsMultiVideoInSingleRequest: false,
     allowedPayloadFields: [
@@ -303,24 +493,65 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
       "cfg_scale",
       "callback_url",
     ],
-    estimatedCostPerSecondUsd: { "720p": 0.035, "1080p": 0.06, "4k": 0 },
+    estimatedCostPerSecondUsd: { "480p": 0.025, "720p": 0.035, "1080p": 0.06, "4k": 0 },
     notesVi:
-      "Image-to-Video theo tỷ lệ First Frame (không hỗ trợ 4K, 15s+, audio gốc hoặc multi-shot; khuyến nghị Smart Crop/Pad trước khi gửi).",
+      "Kling 2.6 Pro: 5s/10s mỗi phân cảnh (nối cảnh tới 60s), theo tỷ lệ First Frame, tương thích hoàn toàn khóa API v1 & mới.",
     notesEn:
-      "Image-to-Video locks to first-frame ratio (no 4K, 15s+, native audio, or multi-shot; use Smart Crop/Pad before submitting).",
+      "Kling 2.6 Pro: 5s/10s per pass (up to 60s sequence), locks to first-frame ratio, compatible with legacy & modern keys.",
+  },
+  "kling-2.5-turbo": {
+    id: "kling-2.5-turbo",
+    displayName: "Kling 2.5 Turbo (Fast 5s/10s · Extended 60s)",
+    provider: "kling",
+    apiProtocol: "modern",
+    modernSlug: "kling-2.5-turbo",
+    legacyModelName: "kling-v2-5-turbo",
+    legacyImpliedMode: "pro",
+    supportedModes: ["image2video", "text2video", "effects"],
+    supportedAspectRatios: ["9:16", "16:9", "1:1"],
+    firstFrameLocksAspectRatioOnI2V: true,
+    supportedResolutions: ["720p", "1080p"],
+    supportedDurations: KLING_STANDARD_DURATIONS,
+    minSinglePassDuration: 5,
+    maxSinglePassDuration: 10,
+    maxTotalDuration: 60,
+    supportsNativeAudio: false,
+    supportsMultiShot: false,
+    supportsTailFrame: true,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: false,
+    supportsHdr: false,
+    supportsCameraControl: false,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["contents", "prompt", "settings", "options"],
+    estimatedCostPerSecondUsd: { "480p": 0.02, "720p": 0.025, "1080p": 0.045, "4k": 0 },
+    notesVi:
+      "Kling 2.5 Turbo: sáng tạo nhanh, chi phí thấp (5s/10s mỗi cảnh, nối cảnh tới 60s).",
+    notesEn:
+      "Kling 2.5 Turbo: fast creative generation at low cost (5s/10s per pass, up to 60s sequence).",
   },
   "kling-v2.6-std": {
     id: "kling-v2.6-std",
-    displayName: "Kling v2.6 Standard",
+    displayName: "Kling 2.6 Standard (720p · 5s/10s · Extended 60s)",
     provider: "kling",
-    supportedModes: ["image2video", "text2video"],
+    apiProtocol: "legacy_v1",
+    modernSlug: "kling-2.6",
+    legacyModelName: "kling-v2-6",
+    legacyImpliedMode: "std",
+    supportedModes: ["image2video", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p"],
-    supportedDurations: [5, 10],
+    supportedDurations: KLING_STANDARD_DURATIONS,
+    minSinglePassDuration: 5,
+    maxSinglePassDuration: 10,
+    maxTotalDuration: 60,
     supportsNativeAudio: false,
     supportsMultiShot: false,
     supportsTailFrame: false,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: false,
+    supportsHdr: false,
     supportsCameraControl: false,
     supportsMultiVideoInSingleRequest: false,
     allowedPayloadFields: [
@@ -334,9 +565,9 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
       "cfg_scale",
       "callback_url",
     ],
-    estimatedCostPerSecondUsd: { "720p": 0.02, "1080p": 0, "4k": 0 },
-    notesVi: "Bản tiêu chuẩn tiết kiệm (720p, 5–10s, tuân theo tỷ lệ ảnh First Frame).",
-    notesEn: "Cost-effective standard model (720p, 5–10s, follows first-frame aspect ratio).",
+    estimatedCostPerSecondUsd: { "480p": 0.015, "720p": 0.02, "1080p": 0, "4k": 0 },
+    notesVi: "Bản tiêu chuẩn tiết kiệm (720p, 5–10s/pass, nối cảnh tới 60s).",
+    notesEn: "Cost-effective standard model (720p, 5–10s/pass, up to 60s sequence).",
   },
 };
 
@@ -360,10 +591,13 @@ export function getVideoModelCapability(modelId: string): VideoModelCapability {
   );
 }
 
+/**
+ * Clamps a single-pass duration to the nearest native duration supported in one Kling API call.
+ */
 export function clampToSupportedVideoDuration(
   requestedSeconds: number | undefined,
   modelId: string
-): VideoDuration {
+): number {
   const cap = getVideoModelCapability(modelId);
   const allowed = cap.supportedDurations;
   const numeric =
@@ -373,6 +607,179 @@ export function clampToSupportedVideoDuration(
   return allowed.reduce((prev, curr) =>
     Math.abs(curr - numeric) < Math.abs(prev - numeric) ? curr : prev
   );
+}
+
+/**
+ * Clamps the user's total requested video duration (3..60s), snapping discrete
+ * 5s/10s models (like Kling 2.6 / 2.5 Turbo) to exact achievable totals.
+ */
+export function clampTotalVideoDuration(
+  requestedSeconds: number | undefined,
+  modelId: string
+): number {
+  const cap = getVideoModelCapability(modelId);
+  const numeric =
+    typeof requestedSeconds === "number" && Number.isFinite(requestedSeconds)
+      ? Math.round(requestedSeconds)
+      : 10;
+  const bounded = Math.max(
+    cap.minSinglePassDuration,
+    Math.min(cap.maxTotalDuration || MAX_TOTAL_VIDEO_DURATION_SECONDS, numeric)
+  );
+  if (bounded <= cap.maxSinglePassDuration) {
+    return clampToSupportedVideoDuration(bounded, modelId);
+  }
+  const isDiscreteFiveStep =
+    cap.supportedDurations.length === 2 &&
+    cap.supportedDurations[0] === 5 &&
+    cap.supportedDurations[1] === 10;
+  if (isDiscreteFiveStep) {
+    return Math.min(60, Math.max(10, Math.round(bounded / 5) * 5));
+  }
+  return bounded;
+}
+
+export interface PlannedVideoSegment {
+  segmentIndex: number;
+  totalSegments: number;
+  segmentKind: "effect_template" | "model_generation";
+  mode: VideoMode;
+  durationSeconds: number;
+  effectScene?: string;
+  effectTitle?: string;
+  effectInputType?: "single" | "dual";
+  promptSuffix: string;
+  label: string;
+}
+
+/**
+ * Plans one or multiple coherent segments up to 60 seconds, optionally combining
+ * Kling Video Effect Templates (from the 228-template catalog) with Kling 4.0 / 4.5 / 3.0 / Omni generation acts.
+ */
+export function planVideoSequenceSegments(params: {
+  model: string;
+  mode: VideoMode;
+  totalDurationSeconds: number;
+  effectScenes?: string[];
+  combineEffectsWithModel?: boolean;
+}): PlannedVideoSegment[] {
+  const cap = getVideoModelCapability(params.model);
+  const cleanEffects = (params.effectScenes ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+
+  const rawSegments: Array<Omit<PlannedVideoSegment, "segmentIndex" | "totalSegments">> = [];
+
+  // 1. Pure Effects Mode: stack 1..12 Effect Templates (each ~5s, up to 60s total)
+  if (params.mode === "effects") {
+    const scenes = cleanEffects.length > 0 ? cleanEffects : ["studio_look"];
+    const targetCount = Math.min(
+      12,
+      Math.max(scenes.length, Math.round(Math.min(60, Math.max(5, params.totalDurationSeconds)) / 5))
+    );
+    const chosen =
+      scenes.length >= targetCount
+        ? scenes.slice(0, targetCount)
+        : Array.from({ length: targetCount }, (_, i) => scenes[i % scenes.length]);
+
+    chosen.forEach((scene, idx) => {
+      const tpl = getKlingEffectTemplate(scene);
+      rawSegments.push({
+        segmentKind: "effect_template",
+        mode: "effects",
+        durationSeconds: 5,
+        effectScene: scene,
+        effectTitle: tpl?.title ?? scene,
+        effectInputType: tpl?.inputType ?? "single",
+        promptSuffix: "",
+        label: `Effect #${idx + 1}: ${tpl?.title ?? scene} (5s)`,
+      });
+    });
+
+    return rawSegments.map((seg, idx) => ({
+      ...seg,
+      segmentIndex: idx,
+      totalSegments: rawSegments.length,
+    }));
+  }
+
+  // 2. Optional Combined Effect Templates (Intro/Transition hooks) + Model/Omni Video Acts up to 60s
+  let remainingDuration = clampTotalVideoDuration(params.totalDurationSeconds, params.model);
+  if (params.combineEffectsWithModel && cleanEffects.length > 0) {
+    const maxEffectsAllowed = Math.min(
+      cleanEffects.length,
+      Math.max(1, Math.floor((remainingDuration - cap.minSinglePassDuration) / 5))
+    );
+    const activeEffects =
+      remainingDuration >= 5 + cap.minSinglePassDuration
+        ? cleanEffects.slice(0, maxEffectsAllowed)
+        : [];
+
+    for (const scene of activeEffects) {
+      const tpl = getKlingEffectTemplate(scene);
+      rawSegments.push({
+        segmentKind: "effect_template",
+        mode: "effects",
+        durationSeconds: 5,
+        effectScene: scene,
+        effectTitle: tpl?.title ?? scene,
+        effectInputType: tpl?.inputType ?? "single",
+        promptSuffix: "",
+        label: `Effect Hook: ${tpl?.title ?? scene} (5s)`,
+      });
+      remainingDuration -= 5;
+    }
+  }
+
+  // 3. Split remainingDuration (up to 60s) into native single-pass durations supported by the chosen Kling model
+  const maxPass = cap.maxSinglePassDuration;
+  const actCount = Math.max(1, Math.ceil(remainingDuration / maxPass));
+  const actDurations: number[] = [];
+
+  let left = remainingDuration;
+  for (let i = 0; i < actCount; i += 1) {
+    const slotsLeft = actCount - i;
+    const target = Math.round(left / slotsLeft);
+    const snapped = clampToSupportedVideoDuration(target, params.model);
+    actDurations.push(snapped);
+    left = Math.max(cap.minSinglePassDuration, left - snapped);
+  }
+
+  const effectiveGenMode: VideoMode = cap.supportedModes.includes(params.mode)
+    ? params.mode
+    : cap.supportedModes[0];
+
+  actDurations.forEach((dur, actIdx) => {
+    const totalActs = actDurations.length;
+    let promptSuffix = "";
+    if (totalActs > 1) {
+      if (actIdx === 0) {
+        promptSuffix =
+          "[Narrative Act 1 — Opening Establish & Visual Hook: smooth continuous motion, establish model presence, outfit drape, and product reveal with natural momentum leading into the next scene.]";
+      } else if (actIdx === totalActs - 1) {
+        promptSuffix = `[Narrative Act ${actIdx + 1}/${totalActs} — Hero Product Close-Up & Confident Commercial Finale: seamless continuation of lighting, character identity, and outfit; end on a poised, memorable hero pose.]`;
+      } else {
+        promptSuffix = `[Narrative Act ${actIdx + 1}/${totalActs} — Dynamic Mid-Sequence Progression: maintain identical model identity, outfit, and lighting continuity with fluid editorial camera movement.]`;
+      }
+    }
+    rawSegments.push({
+      segmentKind: "model_generation",
+      mode: effectiveGenMode,
+      durationSeconds: dur,
+      promptSuffix,
+      label:
+        totalActs > 1
+          ? `Act ${actIdx + 1}/${totalActs} · ${cap.displayName.split("(")[0].trim()} (${dur}s)`
+          : `${cap.displayName.split("(")[0].trim()} (${dur}s)`,
+    });
+  });
+
+  return rawSegments.map((seg, idx) => ({
+    ...seg,
+    segmentIndex: idx,
+    totalSegments: rawSegments.length,
+  }));
 }
 
 export function validateImageJobCapabilities(params: {
@@ -418,10 +825,33 @@ export function validateVideoJobCapabilities(params: {
   multiShot?: boolean;
   hasTailFrame?: boolean;
   firstFrameAspectRatio?: string | null;
+  effectScenes?: string[];
+  hasSecondImage?: boolean;
 }): { ok: boolean; errors: string[]; warnings: string[] } {
   const cap = getVideoModelCapability(params.model);
   const errors: string[] = [];
   const warnings: string[] = [];
+
+  if (params.mode === "effects") {
+    const scenes = (params.effectScenes ?? []).filter(Boolean);
+    if (scenes.length === 0) {
+      errors.push("Select at least one Kling Effect Template (effect_scene).");
+    }
+    for (const scene of scenes) {
+      const tpl = getKlingEffectTemplate(scene);
+      if (!tpl) {
+        errors.push(`Unknown Kling effect_scene template: ${scene}`);
+      } else if (tpl.inputType === "dual" && !params.hasSecondImage) {
+        warnings.push(
+          `Dual-image template "${tpl.title}" (${tpl.scene}) combines 2 portraits; when only 1 image is selected, First Frame will be paired automatically unless a Second Image / Last Frame is chosen.`
+        );
+      }
+    }
+    if (params.outputCount < 1 || params.outputCount > params.maxVideoCountLimit) {
+      errors.push(`Video count must be between 1 and ${params.maxVideoCountLimit}`);
+    }
+    return { ok: errors.length === 0, errors, warnings };
+  }
 
   if (!cap.supportedModes.includes(params.mode)) {
     errors.push(`Mode ${params.mode} is not supported by ${cap.id}`);
@@ -436,11 +866,26 @@ export function validateVideoJobCapabilities(params: {
       `Resolution ${params.resolution} is not supported by ${cap.id} (supported: ${cap.supportedResolutions.join(", ")})`
     );
   }
-  if (!cap.supportedDurations.includes(params.durationSeconds)) {
+  if (
+    params.durationSeconds < cap.minSinglePassDuration ||
+    params.durationSeconds > cap.maxTotalDuration
+  ) {
     errors.push(
-      `Duration ${params.durationSeconds}s is not supported by ${cap.id} (supported: ${cap.supportedDurations.join("s, ")}s)`
+      `Duration ${params.durationSeconds}s is outside supported bounds (${cap.minSinglePassDuration}s–${cap.maxTotalDuration}s) for ${cap.id}`
+    );
+  } else if (params.durationSeconds > cap.maxSinglePassDuration) {
+    const segs = planVideoSequenceSegments({
+      model: params.model,
+      mode: params.mode,
+      totalDurationSeconds: params.durationSeconds,
+      effectScenes: params.effectScenes,
+      combineEffectsWithModel: Boolean(params.effectScenes?.length),
+    });
+    warnings.push(
+      `${cap.displayName} generates up to ${cap.maxSinglePassDuration}s per single pass; ${params.durationSeconds}s will be rendered as ${segs.length} seamless narrative acts (${segs.map((s) => `${s.durationSeconds}s`).join(" + ")}) and combined in the Storyreel player.`
     );
   }
+
   if (params.outputCount < 1 || params.outputCount > params.maxVideoCountLimit) {
     errors.push(`Video count must be between 1 and ${params.maxVideoCountLimit}`);
   }
@@ -474,7 +919,10 @@ export function estimateImageJobCostUsd(
   count: number
 ): number {
   const cap = getImageModelCapability(model);
-  const unit = cap.estimatedCostPerImageUsd[resolution] || cap.estimatedCostPerImageUsd["Auto"] || 0.04;
+  const unit =
+    cap.estimatedCostPerImageUsd[resolution] ||
+    cap.estimatedCostPerImageUsd["Auto"] ||
+    0.04;
   return Number((unit * count).toFixed(4));
 }
 
@@ -485,7 +933,11 @@ export function estimateVideoJobCostUsd(
   count: number
 ): number {
   const cap = getVideoModelCapability(model);
-  const perSec = cap.estimatedCostPerSecondUsd[resolution] || cap.estimatedCostPerSecondUsd["720p"] || 0.05;
+  const perSec =
+    cap.estimatedCostPerSecondUsd[resolution] ||
+    cap.estimatedCostPerSecondUsd["1080p"] ||
+    cap.estimatedCostPerSecondUsd["720p"] ||
+    0.05;
   return Number((perSec * durationSeconds * count).toFixed(4));
 }
 

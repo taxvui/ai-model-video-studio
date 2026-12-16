@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  clampTotalVideoDuration,
   getVideoModelCapability,
   type VideoAspectRatio,
 } from "@/lib/capabilities/matrix";
@@ -42,7 +43,7 @@ export const GeneratedVideoIdeaItemSchema = z.object({
   cameraAngle: z.string().min(1),
   cameraMovement: z.string().min(1),
   lighting: z.string().min(1),
-  durationSeconds: z.number().int().min(3).max(30),
+  durationSeconds: z.number().int().min(3).max(60),
   recommendedAspectRatio: z.string().min(1),
   promptVi: z.string().min(1),
   promptEn: z.string().min(1),
@@ -180,7 +181,7 @@ export async function generateVideoIdeas(
     "Generate AT LEAST 5 distinct, high-converting commercial video concepts tailored strictly to the provided assets and constraints.",
     "",
     "CONTEXT:",
-    `- Target Kling Video Model: ${klingCap.id} (supported durations: ${klingCap.supportedDurations.join(", ")}s; multi-shot native support: ${klingCap.supportsMultiShot ? "YES" : "NO"}; native audio: ${klingCap.supportsNativeAudio ? "YES" : "NO"})`,
+    `- Target Kling Video Model: ${klingCap.id} (single-pass up to ${klingCap.maxSinglePassDuration}s, multi-segment sequence up to ${klingCap.maxTotalDuration}s; multi-shot native support: ${klingCap.supportsMultiShot ? "YES" : "NO"}; native audio: ${klingCap.supportsNativeAudio ? "YES" : "NO"})`,
     `- Selected Aspect Ratio: ${input.aspectRatio}`,
     `- Character / Model: ${input.characterSummary || "Fashion/Commercial Model"}`,
     `- Face / Hair Details: ${input.faceDescription || "Consistent with attached reference image"}`,
@@ -207,7 +208,7 @@ export async function generateVideoIdeas(
     "- Every idea must visually match the provided first-frame image(s) seamlessly.",
     "- `promptVi` must be clear, natural Vietnamese for the human operator.",
     "- `promptEn` must be a concise, cinematic, motion-focused English prompt optimized for Kling Image-to-Video (describing subject motion, product interaction, camera movement, lighting, and atmosphere without contradicting the first frame).",
-    `- Pick durationSeconds only from Kling supported values: ${klingCap.supportedDurations.join(", ")}.`,
+    `- Pick durationSeconds between ${klingCap.minSinglePassDuration} and ${klingCap.maxTotalDuration} seconds (for example 10, 15, 20, 30, 45, or 60 depending on narrative depth).`,
     "- Include a 3 to 6 scene storyboard array for every idea.",
     klingCap.supportsMultiShot
       ? "- Because this Kling model supports multi-shot, set stitchingGuide to explain how the multi-shot prompt cues flow across the single generation."
@@ -226,17 +227,12 @@ export async function generateVideoIdeas(
     (raw) => VideoIdeasResponseSchema.parse(raw)
   );
 
-  // Enforce allowed duration & aspect ratio bounds cleanly
+  // Enforce allowed duration (3..60s) & aspect ratio bounds cleanly
   const normalized = result.data.ideas.map((idea) => {
-    const allowedDurations = klingCap.supportedDurations;
-    const closestDuration = allowedDurations.reduce((prev, curr) =>
-      Math.abs(curr - idea.durationSeconds) < Math.abs(prev - idea.durationSeconds)
-        ? curr
-        : prev
-    );
+    const clampedDuration = clampTotalVideoDuration(idea.durationSeconds, klingCap.id);
     return {
       ...idea,
-      durationSeconds: closestDuration,
+      durationSeconds: clampedDuration,
       recommendedAspectRatio: klingCap.supportedAspectRatios.includes(
         idea.recommendedAspectRatio as VideoAspectRatio
       )

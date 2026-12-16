@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { normalizeKlingApiBaseUrl } from "@/lib/platform/env";
 import { KlingVideoProvider } from "@/lib/providers/video/kling-video-provider";
 
-describe("KlingVideoProvider", () => {
+describe("KlingVideoProvider (Modern Path API, 228 Video Effects & Legacy v1)", () => {
   it("reports unconfigured when KLING_API_KEY is absent", async () => {
     const provider = new KlingVideoProvider("https://api-singapore.klingai.com", {});
     const health = await provider.testConnection();
@@ -49,12 +49,11 @@ describe("KlingVideoProvider", () => {
     expect(health.message).toContain("code=1002");
   });
 
-  it("filters unsupported fields on kling-v2.6-pro and handles submit + poll + webhook", async () => {
+  it("filters unsupported fields on legacy kling-v2.6-pro and handles submit + poll + webhook", async () => {
     const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       const target = String(url);
       if (target.endsWith("/v1/videos/image2video") && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
-        // kling-v2.6-pro maps to upstream model_name kling-v2-6 + mode pro, locks aspect ratio to first frame, and omits sound/multi_shot/cfg_scale
         expect(body.model_name).toBe("kling-v2-6");
         expect(body.mode).toBe("pro");
         expect(body.cfg_scale).toBeUndefined();
@@ -121,66 +120,164 @@ describe("KlingVideoProvider", () => {
     expect(webhookParsed?.errorMessage).toBe("Safety check blocked");
   });
 
-  it("clamps duration to 3..15s, strips data-URI prefixes, enforces mode=pro for sound=on, adds shot_type for multi_shot, and falls back to kling-v3 on model_name 1201", async () => {
-    const submittedBodies: Array<Record<string, unknown>> = [];
-    let callCount = 0;
+  it("submits modern Kling 4.0 30s 4K HDR & Omni multi-reference tasks and polls GET /tasks?task_ids=...", async () => {
+    const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      calls.push({
+        url: target,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
 
-    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-      callCount += 1;
-      const body = JSON.parse(String(init?.body ?? "{}"));
-      submittedBodies.push(body);
-
-      if (callCount === 1) {
+      if (target.endsWith("/omni-video/kling-4.0") && init?.method === "POST") {
         return new Response(
-          JSON.stringify({
-            code: 1201,
-            message: "model_name value 'kling-4.0' is invalid, allowed values: kling-v2-6, kling-v3",
-          }),
-          { status: 400 }
+          JSON.stringify({ code: 0, data: { id: "8936059464", status: "submitted" } }),
+          { status: 200 }
         );
       }
-
-      return new Response(
-        JSON.stringify({ code: 0, data: { task_id: "kling-v3-task-42" } }),
-        { status: 200 }
-      );
+      if (target.includes("/tasks?task_ids=8936059464")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: [
+              {
+                id: "8936059464",
+                status: "succeeded",
+                outputs: [
+                  {
+                    type: "video",
+                    id: "vid-1",
+                    url: "https://p2-kling.klingai.com/out-30s.mp4",
+                    duration: "30",
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
     });
 
     const provider = new KlingVideoProvider(
       "https://api-singapore.klingai.com",
-      { apiKey: "bearer-key-123" },
+      { apiKey: "kling-v4-key" },
       fetchMock as unknown as typeof fetch
     );
 
     const sub = await provider.submitVideoTask({
       model: "kling-4.0",
-      mode: "image2video",
-      prompt: "Editorial model turns toward camera.",
-      firstFrameUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==",
+      mode: "omni",
+      prompt: "Luxury runway commercial.",
+      firstFrameUrl: "data:image/jpeg;base64,/9j/FIRST==",
+      middleFrameUrls: ["data:image/png;base64,iVBORMID=="],
+      lastFrameUrl: "data:image/jpeg;base64,/9j/LAST==",
+      referImageUrls: [
+        { url: "data:image/jpeg;base64,/9j/FACE==", roleLabel: "model identity" },
+        { url: "data:image/jpeg;base64,/9j/OUTFIT==", roleLabel: "silk dress" },
+      ],
       aspectRatio: "9:16",
-      resolution: "720p",
-      // Even if a stale payload passed 20, it must clamp to 15 (max allowed on Kling REST v1)
-      durationSeconds: 20 as unknown as 15,
+      resolution: "4k",
+      dynamicRange: "hdr",
+      durationSeconds: 30,
       nativeAudio: true,
-      multiShot: true,
-      cameraControl: "push_in",
     });
 
-    expect(sub.taskId).toBe("kling-v3-task-42");
-    expect(submittedBodies).toHaveLength(2);
-    expect(submittedBodies[0].model_name).toBe("kling-4.0");
-    expect(submittedBodies[1].model_name).toBe("kling-v3");
+    expect(sub.taskId).toBe("v4:8936059464");
+    const submittedBody = calls[0].body!;
+    const settings = submittedBody.settings as Record<string, unknown>;
+    expect(settings.duration).toBe(30);
+    expect(settings.resolution).toBe("4k");
+    expect(settings.dynamic_range).toBe("hdr");
+    expect(settings.audio).toBe("native");
 
-    const finalPayload = submittedBodies[1];
-    expect(finalPayload.duration).toBe("15");
-    expect(finalPayload.image).toBe("/9j/4AAQSkZJRgABAQ==");
-    expect(finalPayload.mode).toBe("pro");
-    expect(finalPayload.sound).toBe("on");
-    expect(finalPayload.multi_shot).toBe(true);
-    expect(finalPayload.shot_type).toBe("intelligence");
-    expect(finalPayload.resolution).toBeUndefined();
-    expect(finalPayload.aspect_ratio).toBeUndefined();
-    expect(finalPayload.camera_control).toBeUndefined();
-    expect(String(finalPayload.prompt)).toContain("dolly push-in");
+    const contents = submittedBody.contents as Array<Record<string, unknown>>;
+    expect(contents[0].type).toBe("prompt");
+    expect(contents.find((c) => c.type === "first_frame")?.url).toBe("/9j/FIRST==");
+    expect(contents.find((c) => c.type === "middle_frame")?.url).toBe("iVBORMID==");
+    expect(contents.filter((c) => c.type === "refer_image")).toHaveLength(2);
+    expect(contents[contents.length - 1].type).toBe("last_frame");
+
+    const queried = await provider.queryVideoTask("omni", sub.taskId);
+    expect(queried.status).toBe("completed");
+    expect(queried.videoUrl).toBe("https://p2-kling.klingai.com/out-30s.mp4");
+    expect(queried.durationSeconds).toBe(30);
+  });
+
+  it("submits single-image and dual-image Kling Video Effect Templates via POST /v1/videos/effects", async () => {
+    const effectBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/v1/videos/effects") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        effectBodies.push(body);
+        return new Response(
+          JSON.stringify({ code: 0, data: { task_id: `fx-${effectBodies.length}` } }),
+          { status: 200 }
+        );
+      }
+      if (target.endsWith("/v1/videos/effects/fx-2")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              task_id: "fx-2",
+              task_status: "succeed",
+              task_result: {
+                videos: [{ id: "v-fx", url: "https://p1.a.kwimgs.com/ootd.mp4" }],
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const provider = new KlingVideoProvider(
+      "https://api-singapore.klingai.com",
+      { apiKey: "kling-fx-key" },
+      fetchMock as unknown as typeof fetch
+    );
+
+    // 1. Single-image effect template (color_mixing)
+    const singleSub = await provider.submitVideoTask({
+      model: "kling-4.0",
+      mode: "effects",
+      effectScene: "color_mixing",
+      prompt: "",
+      firstFrameUrl: "data:image/jpeg;base64,/9j/SINGLE==",
+      aspectRatio: "9:16",
+      resolution: "1080p",
+      durationSeconds: 5,
+    });
+    expect(singleSub.taskId).toBe("fx:fx-1");
+    expect(effectBodies[0]).toEqual({
+      effect_scene: "color_mixing",
+      input: { image: "/9j/SINGLE==" },
+    });
+
+    // 2. Dual-image composite effect template (daily_ootd)
+    const dualSub = await provider.submitVideoTask({
+      model: "kling-4.0",
+      mode: "effects",
+      effectScene: "daily_ootd",
+      prompt: "",
+      firstFrameUrl: "data:image/jpeg;base64,/9j/LEFT==",
+      secondImageUrl: "data:image/png;base64,iVBORRIGHT==",
+      aspectRatio: "9:16",
+      resolution: "1080p",
+      durationSeconds: 5,
+    });
+    expect(dualSub.taskId).toBe("fx:fx-2");
+    expect(effectBodies[1]).toEqual({
+      effect_scene: "daily_ootd",
+      input: { images: ["/9j/LEFT==", "iVBORRIGHT=="] },
+    });
+
+    const polledFx = await provider.queryVideoTask("effects", dualSub.taskId);
+    expect(polledFx.status).toBe("completed");
+    expect(polledFx.videoUrl).toBe("https://p1.a.kwimgs.com/ootd.mp4");
   });
 });
