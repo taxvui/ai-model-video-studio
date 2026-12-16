@@ -1728,11 +1728,29 @@ export class JobService {
             break;
           }
           const obj = await this.storage.getObject(asset.storageKey);
-          if (!obj) {
+          if (obj) {
+            segmentBuffers.push(await readStreamToBytes(obj.body));
+          } else if (segItem.providerResultUrl) {
+            const segResp = await ssrfSafeFetch(
+              segItem.providerResultUrl,
+              {},
+              {
+                extraAllowedHosts: this.getAllowedExtraHosts(),
+                isDevelopment: this.ctx.env.appEnv === "development",
+                allowHttpInDev: true,
+                maxBytes: 150 * 1024 * 1024,
+                timeoutMs: 60_000,
+              }
+            );
+            if (!segResp.ok) {
+              allLoaded = false;
+              break;
+            }
+            segmentBuffers.push(new Uint8Array(await segResp.arrayBuffer()));
+          } else {
             allLoaded = false;
             break;
           }
-          segmentBuffers.push(await readStreamToBytes(obj.body));
         }
         if (!allLoaded || segmentBuffers.length < 2) continue;
 
@@ -1896,7 +1914,12 @@ export class JobService {
       const part1Map =
         job.options.part1ByItemIndex &&
         typeof job.options.part1ByItemIndex === "object"
-          ? ({ ...(job.options.part1ByItemIndex as Record<string, { storageKey: string; durationSeconds: number }>) })
+          ? ({
+              ...(job.options.part1ByItemIndex as Record<
+                string,
+                { storageKey: string; durationSeconds: number; videoUrl?: string }
+              >),
+            })
           : {};
       const existingPart1 = part1Map[String(item.itemIndex)];
 
@@ -1904,8 +1927,26 @@ export class JobService {
       if (existingPart1 && mimeType === "video/mp4") {
         try {
           const p1Obj = await this.storage.getObject(existingPart1.storageKey);
-          if (p1Obj) {
-            const p1Bytes = await readStreamToBytes(p1Obj.body);
+          let p1Bytes: Uint8Array | null = p1Obj
+            ? await readStreamToBytes(p1Obj.body)
+            : null;
+          if (!p1Bytes && existingPart1.videoUrl) {
+            const p1Resp = await ssrfSafeFetch(
+              existingPart1.videoUrl,
+              {},
+              {
+                extraAllowedHosts: this.getAllowedExtraHosts(),
+                isDevelopment: this.ctx.env.appEnv === "development",
+                allowHttpInDev: true,
+                maxBytes: 150 * 1024 * 1024,
+                timeoutMs: 60_000,
+              }
+            );
+            if (p1Resp.ok) {
+              p1Bytes = new Uint8Array(await p1Resp.arrayBuffer());
+            }
+          }
+          if (p1Bytes) {
             const combined = concatCompatibleMp4Segments([p1Bytes, finalBytes]);
             if (combined) {
               finalBytes = combined;
@@ -1983,6 +2024,7 @@ export class JobService {
           part1Map[String(item.itemIndex)] = {
             storageKey: part1Key,
             durationSeconds: mp4Info.durationSeconds,
+            videoUrl,
           };
 
           await this.db.updateJob(job.id, {
@@ -2051,6 +2093,8 @@ export class JobService {
           resolution: job.requestedResolution,
           durationSeconds: measuredSeconds,
           exactDurationSeconds: mp4Info?.durationSeconds ?? measuredSeconds,
+          providerResultUrl: videoUrl,
+          providerTaskId: item.providerTaskId ?? null,
         },
       });
 

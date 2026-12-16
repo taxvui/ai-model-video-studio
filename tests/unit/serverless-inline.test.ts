@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GET as mediaGet } from "@/app/api/media/[...key]/route";
 import { buildDownloadHref } from "@/lib/client/local-history-vault";
+import { getDatabaseProvider } from "@/lib/db";
 import { createJsonLocalDatabaseProvider } from "@/lib/db/json-local-provider";
 import {
   extractInlineAssetBytes,
@@ -178,5 +179,133 @@ describe("Vercel Serverless Cross-Lambda Media Persistence & URL Guards", () => 
       }
     );
     expect(res.status).toBe(404);
+  });
+
+  it("self-heals /api/media/.../videos/<jobId>/1.mp4 across isolated Vercel Lambdas using DB providerResultUrl and normalizes video/mp4 MIME type", async () => {
+    const ctx = await getRuntimeContext();
+    const db = await getDatabaseProvider(ctx);
+    const userId = `u-vid-${crypto.randomUUID().slice(0, 8)}`;
+    const jobId = crypto.randomUUID();
+    const assetId = crypto.randomUUID();
+    const storageKey = `generated/${userId}/videos/${jobId}/1.mp4`;
+
+    await db.createUser({
+      id: userId,
+      email: `${userId}@studio.local`,
+      name: "Video User",
+      role: "admin",
+      passwordHash: "hash",
+    });
+
+    await db.createUserAsset({
+      id: assetId,
+      userId,
+      assetKind: "generated_video",
+      label: "Kling Video #1",
+      mimeType: "video/mp4",
+      storageKey,
+      width: 1080,
+      height: 1920,
+      sizeBytes: 32,
+      sha256: null,
+      metadata: { jobId },
+    });
+
+    await db.createJob(
+      {
+        id: jobId,
+        userId,
+        jobType: "video_i2v",
+        provider: "kling",
+        model: "kling-4.0",
+        idempotencyKey: null,
+        structuredPrompt: {},
+        promptText: "Runway walk",
+        negativePrompt: "",
+        referenceAssets: [],
+        aspectRatio: "9:16",
+        requestedResolution: "1080p",
+        actualResolution: "1080p",
+        outputCount: 1,
+        options: {},
+        status: "completed",
+        progressPct: 100,
+        providerTaskIds: ["v4:mock-vid-1"],
+        estimatedCostUsd: 0.4,
+        actualCostUsd: 0.4,
+        errorCode: null,
+        errorMessage: null,
+        errorDetail: null,
+        retryCount: 0,
+        nextPollAt: null,
+      },
+      [
+        {
+          id: crypto.randomUUID(),
+          jobId,
+          userId,
+          itemIndex: 0,
+          providerTaskId: "v4:mock-vid-1",
+          status: "completed",
+          outputAssetId: assetId,
+          mimeType: "video/mp4",
+          actualWidth: 1080,
+          actualHeight: 1920,
+          durationSeconds: 5,
+          providerResultUrl: "https://v15-kling.klingai.com/bs2/mock-clip.mp4",
+          errorMessage: null,
+        },
+      ]
+    );
+
+    // Note: We intentionally do NOT write storageKey into storage (simulating isolated /tmp on another Vercel Lambda)
+    const fakeMp4Bytes = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d,
+    ]);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(fakeMp4Bytes, {
+          status: 206,
+          headers: {
+            // Simulate S3/CDN returning generic application/octet-stream so MIME normalizer converts to video/mp4
+            "Content-Type": "application/octet-stream",
+            "Content-Range": "bytes 0-11/12",
+          },
+        })
+      );
+
+    try {
+      const token = await signPayloadToken(
+        {
+          k: storageKey,
+          exp: Math.floor(Date.now() / 1000) + 600,
+          scope: "read",
+        },
+        ctx.env.authSecret
+      );
+      const res = await mediaGet(
+        new Request(
+          `https://ai-model-video-studio.vercel.app/api/media/${storageKey}?token=${encodeURIComponent(
+            token
+          )}`,
+          {
+            headers: { Range: "bytes=0-" },
+          }
+        ),
+        {
+          params: Promise.resolve({
+            key: storageKey.split("/"),
+          }),
+        }
+      );
+
+      expect(res.status).toBe(206);
+      expect(res.headers.get("content-type")).toBe("video/mp4");
+      const body = new Uint8Array(await res.arrayBuffer());
+      expect(Array.from(body)).toEqual(Array.from(fakeMp4Bytes));
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

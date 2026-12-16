@@ -90,8 +90,24 @@ async function handleKlingProxy(req: Request, headOnly: boolean) {
       );
     }
 
+    const rawCt =
+      upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ||
+      "";
+    const urlPath = targetUrl.split("?")[0]?.toLowerCase() ?? "";
     const contentType =
-      upstream.headers.get("content-type") || "application/octet-stream";
+      rawCt &&
+      rawCt !== "application/octet-stream" &&
+      rawCt !== "binary/octet-stream"
+        ? rawCt
+        : urlPath.endsWith(".webm")
+          ? "video/webm"
+          : urlPath.endsWith(".png")
+            ? "image/png"
+            : urlPath.endsWith(".webp")
+              ? "image/webp"
+              : urlPath.endsWith(".jpg") || urlPath.endsWith(".jpeg")
+                ? "image/jpeg"
+                : "video/mp4";
     const filename = sanitizeDownloadFilename(
       filenameParam,
       targetUrl,

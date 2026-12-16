@@ -132,9 +132,24 @@ async function handleGeminiProxy(req: Request, headOnly: boolean) {
         );
       }
 
+      const rawCt =
+        upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ||
+        "";
+      const fnameLower = (filenameParam ?? "").toLowerCase();
       const contentType =
-        upstream.headers.get("content-type")?.split(";")[0]?.trim() ||
-        "application/octet-stream";
+        rawCt &&
+        rawCt !== "application/octet-stream" &&
+        rawCt !== "binary/octet-stream"
+          ? rawCt
+          : fnameLower.endsWith(".webm")
+            ? "video/webm"
+            : fnameLower.endsWith(".png")
+              ? "image/png"
+              : fnameLower.endsWith(".webp")
+                ? "image/webp"
+                : fnameLower.endsWith(".jpg") || fnameLower.endsWith(".jpeg")
+                  ? "image/jpeg"
+                  : "video/mp4";
       const filename = sanitizeDownloadFilename(
         filenameParam,
         `gemini-${fileId}`,

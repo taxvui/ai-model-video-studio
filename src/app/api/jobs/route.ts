@@ -12,6 +12,7 @@ import {
   isEphemeralServerlessEnvironment,
   scheduleBackground,
 } from "@/lib/platform/env";
+import { isAllowedKlingCdnUrl } from "@/lib/security/ssrf";
 
 const ListJobsQuerySchema = z.object({
   jobType: z.enum(["image", "image_series", "video_i2v", "video_t2v"]).optional(),
@@ -91,22 +92,21 @@ export async function GET(req: Request) {
       const items = await Promise.all(
         (full?.items ?? []).map(async (item) => {
           let signedUrl: string | null = null;
-          if (item.outputAssetId) {
+          const canProxyKlingVideo =
+            ephemeralLocalStorage &&
+            Boolean(item.providerResultUrl) &&
+            isAllowedKlingCdnUrl(item.providerResultUrl!);
+
+          if (canProxyKlingVideo) {
+            signedUrl = `/api/kling/media-proxy?url=${encodeURIComponent(
+              item.providerResultUrl!
+            )}`;
+          } else if (item.outputAssetId) {
             const asset = await db.getUserAssetById(item.outputAssetId, user.id);
             if (asset) {
               const inlineDataUrl = extractInlineAssetDataUrl(asset);
               if (preferInlineDataUrl && inlineDataUrl) {
                 signedUrl = inlineDataUrl;
-              } else if (
-                ephemeralLocalStorage &&
-                item.providerResultUrl?.startsWith("https://")
-              ) {
-                const existsLocally = await storage.getObject(asset.storageKey);
-                signedUrl = existsLocally
-                  ? toRelativeBrowserMediaUrl(
-                      await storage.getSignedReadUrl(asset.storageKey, 3600)
-                    )
-                  : `/api/kling/media-proxy?url=${encodeURIComponent(item.providerResultUrl)}`;
               } else {
                 signedUrl = toRelativeBrowserMediaUrl(
                   await storage.getSignedReadUrl(asset.storageKey, 3600)
@@ -114,8 +114,14 @@ export async function GET(req: Request) {
               }
             }
           }
-          if (!signedUrl && item.providerResultUrl?.startsWith("https://")) {
-            signedUrl = `/api/kling/media-proxy?url=${encodeURIComponent(item.providerResultUrl)}`;
+          if (
+            !signedUrl &&
+            item.providerResultUrl &&
+            isAllowedKlingCdnUrl(item.providerResultUrl)
+          ) {
+            signedUrl = `/api/kling/media-proxy?url=${encodeURIComponent(
+              item.providerResultUrl
+            )}`;
           }
           return { ...item, signedUrl };
         })

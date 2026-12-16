@@ -3,6 +3,7 @@ import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { UserAssetRecord } from "@/lib/db/types";
 import { toRelativeBrowserMediaUrl } from "@/lib/media/serverless-inline";
+import { isEphemeralServerlessEnvironment } from "@/lib/platform/env";
 import { KlingVideoProvider } from "@/lib/providers/video/kling-video-provider";
 
 const QuerySchema = z.object({
@@ -128,6 +129,8 @@ export async function GET(req: Request) {
     return true;
   });
 
+  const ephemeralLocalStorage =
+    storage.name === "local-fs" && isEphemeralServerlessEnvironment();
   const signedUrlCache = new Map<string, Promise<string>>();
   const getCachedSignedUrl = (storageKey: string) => {
     let p = signedUrlCache.get(storageKey);
@@ -151,9 +154,14 @@ export async function GET(req: Request) {
             (linkedJob?.singleTask && task.outputs.length === 1
               ? singleAssetByJobId.get(linkedJob.jobId)
               : undefined);
-          const savedSignedUrl = matchedAsset
-            ? await getCachedSignedUrl(matchedAsset.storageKey)
-            : null;
+          // When using per-Lambda ephemeral /tmp storage on Vercel/Netlify, keep savedAssetId badge
+          // but stream video playback through /api/kling/media-proxy so cold Lambdas never 404.
+          const useProxyForEphemeralVideo =
+            ephemeralLocalStorage && out.type === "video";
+          const savedSignedUrl =
+            matchedAsset && !useProxyForEphemeralVideo
+              ? await getCachedSignedUrl(matchedAsset.storageKey)
+              : null;
           const ext = out.type === "video" ? "mp4" : "png";
           const filename = `kling-${task.taskId.slice(-10)}-${out.index + 1}.${ext}`;
           const proxyUrl = `/api/kling/media-proxy?url=${encodeURIComponent(

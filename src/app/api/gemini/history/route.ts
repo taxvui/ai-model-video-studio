@@ -8,6 +8,7 @@ import {
   isZeroDbEphemeralServerless,
   toRelativeBrowserMediaUrl,
 } from "@/lib/media/serverless-inline";
+import { isEphemeralServerlessEnvironment } from "@/lib/platform/env";
 import {
   extractGeminiFileId,
   type GeminiCloudHistoryItem,
@@ -462,6 +463,8 @@ export async function GET(req: Request) {
 
   // Enrich each output with authenticated proxyUrl, downloadUrl, savedAssetId, and savedSignedUrl
   const preferInlineDataUrl = isZeroDbEphemeralServerless(ctx);
+  const ephemeralLocalStorage =
+    storage.name === "local-fs" && isEphemeralServerlessEnvironment();
   const signedUrlCache = new Map<string, Promise<string>>();
   const getCachedSignedUrl = (storageKey: string) => {
     let p = signedUrlCache.get(storageKey);
@@ -514,13 +517,16 @@ export async function GET(req: Request) {
             )}`;
           }
 
+          const useProxyForEphemeralVideo =
+            ephemeralLocalStorage && out.type === "video" && Boolean(proxyUrl);
           const inlineDataUrl =
             preferInlineDataUrl && matchedAsset
               ? extractInlineAssetDataUrl(matchedAsset)
               : null;
-          const savedSignedUrl = matchedAsset
-            ? inlineDataUrl ?? (await getCachedSignedUrl(matchedAsset.storageKey))
-            : null;
+          const savedSignedUrl =
+            matchedAsset && !useProxyForEphemeralVideo
+              ? inlineDataUrl ?? (await getCachedSignedUrl(matchedAsset.storageKey))
+              : null;
           const effectiveProxyUrl = proxyUrl || savedSignedUrl || "";
           const downloadUrl = savedSignedUrl
             ? savedSignedUrl.startsWith("data:")
