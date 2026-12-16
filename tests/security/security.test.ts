@@ -388,9 +388,11 @@ describe("Security Controls", () => {
   it("returns structured JSON 503/200 when REQUIRE_EXTERNAL_PERSISTENCE=true without DB and handles empty responses in readApiJson", async () => {
     const prevVercel = process.env.VERCEL;
     const prevNodeEnv = process.env.NODE_ENV;
+    const prevAppEnv = process.env.APP_ENV;
     const prevDbUrl = process.env.DATABASE_URL;
     const prevStrict = process.env.REQUIRE_EXTERNAL_PERSISTENCE;
     process.env.VERCEL = "1";
+    process.env.APP_ENV = "production";
     process.env.REQUIRE_EXTERNAL_PERSISTENCE = "true";
     (process.env as Record<string, string | undefined>).NODE_ENV = "production";
     delete process.env.DATABASE_URL;
@@ -422,6 +424,8 @@ describe("Security Controls", () => {
     } finally {
       if (prevVercel === undefined) delete process.env.VERCEL;
       else process.env.VERCEL = prevVercel;
+      if (prevAppEnv === undefined) delete process.env.APP_ENV;
+      else process.env.APP_ENV = prevAppEnv;
       if (prevStrict === undefined) delete process.env.REQUIRE_EXTERNAL_PERSISTENCE;
       else process.env.REQUIRE_EXTERNAL_PERSISTENCE = prevStrict;
       if (prevNodeEnv === undefined) {
