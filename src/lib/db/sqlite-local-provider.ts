@@ -1,4 +1,6 @@
+import { createJsonLocalDatabaseProvider } from "./json-local-provider";
 import type { SqlExecutor, SqlRunResult } from "./sql-dialect";
+import { SQLITE_INITIAL_SCHEMA_SQL } from "./sqlite-schema";
 import { SqlDatabaseRepository } from "./repository";
 import type { DatabaseProvider } from "./types";
 
@@ -18,12 +20,33 @@ const initializedPaths = new Set<string>();
 export async function createSqliteLocalProvider(
   dbPath?: string
 ): Promise<DatabaseProvider> {
-  const [{ DatabaseSync }, fs, path, os] = await Promise.all([
-    import(/* webpackIgnore: true */ "node:sqlite"),
+  let sqliteMod: { DatabaseSync: new (p: string) => {
+    exec(sql: string): void;
+    prepare(sql: string): {
+      all(...args: unknown[]): unknown[];
+      get(...args: unknown[]): unknown;
+      run(...args: unknown[]): { changes?: number | bigint };
+    };
+  } };
+
+  try {
+    sqliteMod = (await import(
+      /* webpackIgnore: true */ "node:sqlite"
+    )) as unknown as typeof sqliteMod;
+    if (!sqliteMod?.DatabaseSync) {
+      return createJsonLocalDatabaseProvider(dbPath);
+    }
+  } catch {
+    // Node.js < 22.5 (e.g., Vercel project pinned to Node 20.x) — fall back to pure-JS JSON provider
+    return createJsonLocalDatabaseProvider(dbPath);
+  }
+
+  const [fs, path, os] = await Promise.all([
     import(/* webpackIgnore: true */ "node:fs"),
     import(/* webpackIgnore: true */ "node:path"),
     import(/* webpackIgnore: true */ "node:os"),
   ]);
+  const { DatabaseSync } = sqliteMod;
 
   const isServerlessReadOnlyRoot = Boolean(
     process.env.LAMBDA_TASK_ROOT ||
@@ -59,16 +82,8 @@ export async function createSqliteLocalProvider(
   db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
 
   if (resolvedPath === ":memory:" || !initializedPaths.has(resolvedPath)) {
-    const migrationPath = path.resolve(
-      process.cwd(),
-      "migrations",
-      "d1",
-      "0001_initial.sql"
-    );
-    if (fs.existsSync(migrationPath)) {
-      const schemaSql = fs.readFileSync(migrationPath, "utf8");
-      db.exec(schemaSql);
-    }
+    db.exec(SQLITE_INITIAL_SCHEMA_SQL);
+
     if (resolvedPath !== ":memory:") {
       const countRow = db
         .prepare("SELECT COUNT(*) AS cnt FROM atlas_assets")

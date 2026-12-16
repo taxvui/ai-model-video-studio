@@ -36,13 +36,9 @@ export async function POST(req: Request) {
 
     const bootstrap = await ensureAdminBootstrapped(ctx, db);
 
-    if (parsed.data.mode === "setup") {
-      if (bootstrap.hasUsers) {
-        return apiError(
-          "Initial admin setup is already completed. Please sign in.",
-          403
-        );
-      }
+    // If no users exist yet in a fresh zero-config deployment (when ADMIN_INITIAL_PASSWORD was not set),
+    // automatically initialize the first sign-in attempt as the Studio Admin account regardless of mode.
+    if (!bootstrap.hasUsers) {
       const created = await registerUser(db, {
         email: parsed.data.email,
         name: parsed.data.name || "Studio Admin",
@@ -51,11 +47,18 @@ export async function POST(req: Request) {
       });
       const session = await createSessionCookieHeader(ctx, db, created);
       return NextResponse.json(
-        { user: toPublicUser(created) },
+        { user: toPublicUser(created), bootstrappedFirstAdmin: true },
         {
           status: 201,
           headers: { "Set-Cookie": session.setCookieHeader },
         }
+      );
+    }
+
+    if (parsed.data.mode === "setup") {
+      return apiError(
+        "Initial admin setup is already completed. Please sign in.",
+        403
       );
     }
 

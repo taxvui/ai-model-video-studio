@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["cloudflare:workers", "node:sqlite", "pg"],
   outputFileTracingIncludes: {
     "/api/**/*": [
+      "migrations/d1/*.sql",
       "migrations/postgres/*.sql",
       "netlify/database/migrations/*.sql",
     ],

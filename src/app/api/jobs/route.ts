@@ -3,7 +3,10 @@ import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { JobStatus, JobType } from "@/lib/db/types";
 import { JobService } from "@/lib/jobs/job-service";
-import { scheduleBackground } from "@/lib/platform/env";
+import {
+  isEphemeralServerlessEnvironment,
+  scheduleBackground,
+} from "@/lib/platform/env";
 
 const ListJobsQuerySchema = z.object({
   jobType: z.enum(["image", "image_series", "video_i2v", "video_t2v"]).optional(),
@@ -75,6 +78,9 @@ export async function GET(req: Request) {
         full = await db.getJobById(job.id, user.id);
       }
 
+      const ephemeralLocalStorage =
+        storage.name === "local-fs" && isEphemeralServerlessEnvironment();
+
       const activeJob = full?.job ?? job;
       const items = await Promise.all(
         (full?.items ?? []).map(async (item) => {
@@ -82,8 +88,21 @@ export async function GET(req: Request) {
           if (item.outputAssetId) {
             const asset = await db.getUserAssetById(item.outputAssetId, user.id);
             if (asset) {
-              signedUrl = await storage.getSignedReadUrl(asset.storageKey, 3600);
+              if (
+                ephemeralLocalStorage &&
+                item.providerResultUrl?.startsWith("https://")
+              ) {
+                const existsLocally = await storage.getObject(asset.storageKey);
+                signedUrl = existsLocally
+                  ? await storage.getSignedReadUrl(asset.storageKey, 3600)
+                  : `/api/kling/media-proxy?url=${encodeURIComponent(item.providerResultUrl)}`;
+              } else {
+                signedUrl = await storage.getSignedReadUrl(asset.storageKey, 3600);
+              }
             }
+          }
+          if (!signedUrl && item.providerResultUrl?.startsWith("https://")) {
+            signedUrl = `/api/kling/media-proxy?url=${encodeURIComponent(item.providerResultUrl)}`;
           }
           return { ...item, signedUrl };
         })

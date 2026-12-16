@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { apiError, withAuth } from "@/lib/api/http";
 import { JobService } from "@/lib/jobs/job-service";
+import { isEphemeralServerlessEnvironment } from "@/lib/platform/env";
 
 export const maxDuration = 60;
 
@@ -43,14 +44,27 @@ export async function GET(
   const latest = await db.getJobById(id, user.id);
   if (!latest) return apiError("Job not found", 404);
 
+  const ephemeralLocalStorage =
+    storage.name === "local-fs" && isEphemeralServerlessEnvironment();
+
   const items = await Promise.all(
     latest.items.map(async (item) => {
       let signedUrl: string | null = null;
       if (item.outputAssetId) {
         const asset = await db.getUserAssetById(item.outputAssetId, user.id);
         if (asset) {
-          signedUrl = await storage.getSignedReadUrl(asset.storageKey, 3600);
+          if (ephemeralLocalStorage && item.providerResultUrl?.startsWith("https://")) {
+            const existsLocally = await storage.getObject(asset.storageKey);
+            signedUrl = existsLocally
+              ? await storage.getSignedReadUrl(asset.storageKey, 3600)
+              : `/api/kling/media-proxy?url=${encodeURIComponent(item.providerResultUrl)}`;
+          } else {
+            signedUrl = await storage.getSignedReadUrl(asset.storageKey, 3600);
+          }
         }
+      }
+      if (!signedUrl && item.providerResultUrl?.startsWith("https://")) {
+        signedUrl = `/api/kling/media-proxy?url=${encodeURIComponent(item.providerResultUrl)}`;
       }
       return { ...item, signedUrl };
     })

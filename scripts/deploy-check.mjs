@@ -61,6 +61,7 @@ export function evaluateDeployPreflight(options = {}) {
   const srcFiles = walkFiles(path.join(root, "src"));
   const allowedNodeImportFiles = new Set([
     path.normalize("src/lib/db/sqlite-local-provider.ts"),
+    path.normalize("src/lib/db/json-local-provider.ts"),
     path.normalize("src/lib/storage/local-fs-provider.ts"),
     path.normalize("src/lib/db/postgres-provider.ts"),
   ]);

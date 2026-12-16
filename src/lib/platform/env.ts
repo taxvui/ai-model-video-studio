@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { randomTokenHex } from "@/lib/security/crypto";
+import { randomTokenHex, sha256Hex } from "@/lib/security/crypto";
 
 export const DEFAULT_GEMINI_API_BASE_URL =
   "https://generativelanguage.googleapis.com";
@@ -76,6 +76,7 @@ export interface StudioEnvConfig {
   jobMaxRetries: number;
   maxUploadSizeMb: number;
   atlasDevRemoteFallback: boolean;
+  requireExternalPersistence: boolean;
 }
 
 export interface RuntimeContext {
@@ -284,25 +285,49 @@ export async function getRuntimeContext(
       ? rawAppEnv
       : "development";
 
-  const explicitAuthSecret = readVar(mergedBindings, "AUTH_SECRET");
-  let authSecret = explicitAuthSecret;
-  if (!authSecret) {
-    if (!ephemeralAuthSecret) {
-      ephemeralAuthSecret = randomTokenHex(32);
-    }
-    authSecret = ephemeralAuthSecret;
-    if (appEnv === "production" && !warnedMissingProdAuthSecret) {
-      warnedMissingProdAuthSecret = true;
-      console.warn(
-        "[AI Studio] AUTH_SECRET is not set in environment variables. Using a 256-bit ephemeral secret per instance; configure AUTH_SECRET in your hosting provider for persistent sessions across cold starts."
-      );
-    }
-  }
-
   const netlifyBlobsContextConfigured = Boolean(
     readVar(mergedBindings, "NETLIFY_BLOBS_CONTEXT")
   );
   const resolvedBlobToken = resolveBlobReadWriteToken(mergedBindings, overrides);
+  const netlifyDbUrl = readVar(mergedBindings, "NETLIFY_DB_URL");
+  const databaseUrl = resolveDatabaseUrl(mergedBindings, overrides);
+
+  const explicitAuthSecret = readVar(mergedBindings, "AUTH_SECRET");
+  let authSecret = explicitAuthSecret;
+  if (!authSecret) {
+    // Derive a deterministic 256-bit secret from deployment-scoped credentials/IDs so
+    // all serverless Lambda instances share the exact same signing key even without AUTH_SECRET.
+    const deploymentPrivateSeed = [
+      readVar(mergedBindings, "GEMINI_API_KEY"),
+      readVar(mergedBindings, "KLING_API_KEY"),
+      readVar(mergedBindings, "ADMIN_INITIAL_PASSWORD"),
+      databaseUrl,
+      resolvedBlobToken,
+      readVar(mergedBindings, "STORAGE_SECRET_ACCESS_KEY"),
+      readVar(mergedBindings, "NETLIFY_AUTH_TOKEN"),
+      readVar(mergedBindings, "VERCEL_DEPLOYMENT_ID"),
+      readVar(mergedBindings, "DEPLOY_ID"),
+    ]
+      .filter(Boolean)
+      .join("|");
+
+    if (deploymentPrivateSeed.length > 0) {
+      authSecret = await sha256Hex(
+        `ai-studio-derived-auth-v1|${deploymentPrivateSeed}`
+      );
+    } else {
+      if (!ephemeralAuthSecret) {
+        ephemeralAuthSecret = randomTokenHex(32);
+      }
+      authSecret = ephemeralAuthSecret;
+      if (appEnv === "production" && !warnedMissingProdAuthSecret) {
+        warnedMissingProdAuthSecret = true;
+        console.warn(
+          "[AI Studio] AUTH_SECRET is not set in environment variables. Using a 256-bit ephemeral secret per instance; configure AUTH_SECRET in your hosting provider for persistent sessions across cold starts."
+        );
+      }
+    }
+  }
 
   const rawStorage = readVar(mergedBindings, "STORAGE_PROVIDER");
   let storageProvider: StudioEnvConfig["storageProvider"] = "local-fs";
@@ -337,9 +362,6 @@ export async function getRuntimeContext(
     (vercelHost
       ? `https://${vercelHost.replace(/^https?:\/\//i, "")}`
       : readVar(mergedBindings, "URL") ?? "http://localhost:3000");
-
-  const netlifyDbUrl = readVar(mergedBindings, "NETLIFY_DB_URL");
-  const databaseUrl = resolveDatabaseUrl(mergedBindings, overrides);
 
   const resolvedAdminEmail = (
     readVar(mergedBindings, "ADMIN_EMAIL") ??
@@ -421,6 +443,9 @@ export async function getRuntimeContext(
     ),
     atlasDevRemoteFallback:
       (readVar(mergedBindings, "ATLAS_DEV_REMOTE_FALLBACK") ?? "true") !== "false",
+    requireExternalPersistence:
+      (readVar(mergedBindings, "REQUIRE_EXTERNAL_PERSISTENCE") ?? "false").toLowerCase() ===
+      "true",
   };
 
   return {
@@ -485,13 +510,15 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
       ? "postgres"
       : "sqlite-local";
 
-  const serverlessProd =
-    env.appEnv === "production" && isEphemeralServerlessEnvironment();
+  const strictServerlessProd =
+    env.requireExternalPersistence &&
+    env.appEnv === "production" &&
+    isEphemeralServerlessEnvironment();
 
   const databaseConfigured =
     dbAdapter === "d1" || dbAdapter === "postgres"
       ? true
-      : runtime === "node" && !serverlessProd;
+      : !strictServerlessProd;
 
   const storageConfigured =
     env.storageProvider === "r2-binding"
@@ -507,7 +534,7 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
                 env.netlifyBlobsContextConfigured ||
                   (env.netlifySiteId && env.netlifyAuthToken)
               )
-            : runtime === "node" && !serverlessProd;
+            : !strictServerlessProd;
 
   return {
     runtime,

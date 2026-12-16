@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getDatabaseProvider } from "@/lib/db";
+import { createJsonLocalDatabaseProvider } from "@/lib/db/json-local-provider";
 import {
   ensurePostgresSchemaInitialized,
   normalizePostgresPoolConfig,
@@ -15,7 +16,13 @@ import { GET as authMeGet } from "@/app/api/auth/me/route";
 import { parseImageMetadata } from "@/lib/media/image-metadata";
 import { persistValidatedImageUpload } from "@/lib/media/persist-upload";
 import { getRuntimeContext, getSafeDiagnosticStatus } from "@/lib/platform/env";
-import { ensureAdminBootstrapped, verifyCredentials } from "@/lib/security/auth";
+import {
+  authenticateRequest,
+  createSessionCookieHeader,
+  ensureAdminBootstrapped,
+  SESSION_COOKIE_NAME,
+  verifyCredentials,
+} from "@/lib/security/auth";
 import { sha256Hex } from "@/lib/security/crypto";
 import { sanitizeForLog } from "@/lib/security/logger";
 import { verifyUserOwnedReferences } from "@/lib/security/ownership";
@@ -262,17 +269,64 @@ describe("Security Controls", () => {
     }
   });
 
-  it("blocks local-fs/sqlite-local in serverless production and blocks placeholder Cloudflare D1 database_id in deploy preflight", async () => {
+  it("supports zero-cost free-tier serverless defaults out-of-the-box, blocks only when REQUIRE_EXTERNAL_PERSISTENCE=true, and validates deploy preflight", async () => {
     const prevVercel = process.env.VERCEL;
     process.env.VERCEL = "1";
     try {
-      const prodCtx = await getRuntimeContext({
+      // 1. Default free-tier Vercel Hobby deployment (no paid DB or Storage required!)
+      const freeProdCtx = await getRuntimeContext({
+        APP_ENV: "production",
+        GEMINI_API_KEY: "AIzaSyFreeTierDeploymentSeedKey123",
+      });
+      const freeStorage = await getStorageProvider(freeProdCtx);
+      const freeDb = await getDatabaseProvider(freeProdCtx);
+      expect(freeStorage.name).toBe("local-fs");
+      expect(freeDb.adapterName).toBe("sqlite-local");
+
+      // Deterministic authSecret across two independent Lambda cold starts + cross-Lambda HMAC session hydration
+      const lambdaBCtx = await getRuntimeContext({
+        APP_ENV: "production",
+        GEMINI_API_KEY: "AIzaSyFreeTierDeploymentSeedKey123",
+      });
+      expect(lambdaBCtx.env.authSecret).toBe(freeProdCtx.env.authSecret);
+
+      const lambdaADb = await createJsonLocalDatabaseProvider(":memory:");
+      const adminUser = await lambdaADb.createUser({
+        id: "admin-free-1",
+        email: "admin@studio.local",
+        name: "Studio Admin",
+        role: "admin",
+        passwordHash: "hash",
+      });
+      const minted = await createSessionCookieHeader(freeProdCtx, lambdaADb, adminUser);
+
+      // Brand-new cold-started Lambda B (empty /tmp DB!) still authenticates & hydrates the signed cookie
+      const lambdaBDb = await createJsonLocalDatabaseProvider(":memory:");
+      const authedOnB = await authenticateRequest(
+        new Request("https://studio-free.vercel.app/api/overview", {
+          headers: {
+            cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(minted.cookieValue)}`,
+          },
+        }),
+        lambdaBCtx,
+        lambdaBDb
+      );
+      expect(authedOnB?.user.email).toBe("admin@studio.local");
+      expect(authedOnB?.user.role).toBe("admin");
+
+      // 2. Opt-in strict external persistence mode
+      const strictProdCtx = await getRuntimeContext({
         APP_ENV: "production",
         AUTH_SECRET: "strong-production-secret-123456",
         STORAGE_PROVIDER: "local-fs",
+        REQUIRE_EXTERNAL_PERSISTENCE: "true",
       });
-      await expect(getStorageProvider(prodCtx)).rejects.toThrow(/local-fs storage cannot be used/);
-      await expect(getDatabaseProvider(prodCtx)).rejects.toThrow(/sqlite-local database cannot be used/);
+      await expect(getStorageProvider(strictProdCtx)).rejects.toThrow(
+        /local-fs storage cannot be used/
+      );
+      await expect(getDatabaseProvider(strictProdCtx)).rejects.toThrow(
+        /sqlite-local database cannot be used/
+      );
     } finally {
       if (prevVercel === undefined) delete process.env.VERCEL;
       else process.env.VERCEL = prevVercel;
@@ -295,7 +349,7 @@ describe("Security Controls", () => {
     });
     expect(cfOk.ok).toBe(true);
 
-    // Production Node/Vercel preflight rejects local-fs + missing required secrets
+    // Production strict preflight rejects local-fs + missing required secrets
     const prodFail = evaluateDeployPreflight({
       target: "vercel",
       strict: true,
@@ -331,11 +385,13 @@ describe("Security Controls", () => {
     expect(vercelCtx.env.klingEnableWebhook).toBe(true);
   });
 
-  it("returns structured JSON 503/200 on Vercel auth routes instead of empty 500 and handles empty responses in readApiJson", async () => {
+  it("returns structured JSON 503/200 when REQUIRE_EXTERNAL_PERSISTENCE=true without DB and handles empty responses in readApiJson", async () => {
     const prevVercel = process.env.VERCEL;
     const prevNodeEnv = process.env.NODE_ENV;
     const prevDbUrl = process.env.DATABASE_URL;
+    const prevStrict = process.env.REQUIRE_EXTERNAL_PERSISTENCE;
     process.env.VERCEL = "1";
+    process.env.REQUIRE_EXTERNAL_PERSISTENCE = "true";
     (process.env as Record<string, string | undefined>).NODE_ENV = "production";
     delete process.env.DATABASE_URL;
 
@@ -366,6 +422,8 @@ describe("Security Controls", () => {
     } finally {
       if (prevVercel === undefined) delete process.env.VERCEL;
       else process.env.VERCEL = prevVercel;
+      if (prevStrict === undefined) delete process.env.REQUIRE_EXTERNAL_PERSISTENCE;
+      else process.env.REQUIRE_EXTERNAL_PERSISTENCE = prevStrict;
       if (prevNodeEnv === undefined) {
         delete (process.env as Record<string, string | undefined>).NODE_ENV;
       } else {

@@ -79,7 +79,14 @@ export async function createSessionCookieHeader(
   });
 
   const cookieValue = await signPayloadToken(
-    { sid: sessionId, uid: user.id, role: user.role, exp: expUnix },
+    {
+      sid: sessionId,
+      uid: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      exp: expUnix,
+    },
     ctx.env.authSecret
   );
 
@@ -148,21 +155,55 @@ export async function authenticateRequest(
   const payload = await verifyPayloadToken<{
     sid: string;
     uid: string;
+    email?: string;
+    name?: string;
     role: UserRole;
     exp: number;
   }>(rawToken, ctx.env.authSecret);
   if (!payload || !payload.sid || !payload.uid) return null;
 
   const session = await db.getSessionById(payload.sid);
-  if (!session || session.userId !== payload.uid) return null;
-  if (Date.parse(session.expiresAt) <= Date.now()) {
-    await db.deleteSession(session.id);
-    return null;
+  if (session && session.userId === payload.uid) {
+    if (Date.parse(session.expiresAt) <= Date.now()) {
+      await db.deleteSession(session.id);
+      return null;
+    }
+    const user = await db.getUserById(session.userId);
+    if (user) {
+      return { user: toPublicUser(user), sessionId: session.id };
+    }
   }
 
-  const user = await db.getUserById(session.userId);
-  if (!user) return null;
-  return { user: toPublicUser(user), sessionId: session.id };
+  // In free zero-DB serverless mode (sqlite-local / /tmp across multiple Vercel/Netlify Lambdas),
+  // a different Lambda instance may receive a valid HMAC-SHA256 signed session cookie before its
+  // local /tmp store has hydrated the user & session row. Auto-hydrate from the verified token.
+  if (db.adapterName === "sqlite-local" && payload.email) {
+    const expiresAt = new Date(payload.exp * 1000).toISOString();
+    if (Date.parse(expiresAt) <= Date.now()) return null;
+
+    let user =
+      (await db.getUserById(payload.uid)) ??
+      (await db.getUserByEmail(payload.email));
+    if (!user) {
+      user = await db.createUser({
+        id: payload.uid,
+        email: payload.email.trim().toLowerCase(),
+        name: (payload.name || "Studio Admin").trim(),
+        role: payload.role === "admin" ? "admin" : "creator",
+        passwordHash: "hmac_session_hydrated",
+      });
+    }
+    await db
+      .createSession({
+        id: payload.sid,
+        userId: user.id,
+        expiresAt,
+      })
+      .catch(() => undefined);
+    return { user: toPublicUser(user), sessionId: payload.sid };
+  }
+
+  return null;
 }
 
 export async function verifyCredentials(
