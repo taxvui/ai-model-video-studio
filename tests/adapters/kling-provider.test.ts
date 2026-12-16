@@ -347,4 +347,200 @@ describe("KlingVideoProvider (Modern Path API, 228 Video Effects & Legacy v1)", 
     expect(polledFx.status).toBe("completed");
     expect(polledFx.videoUrl).toBe("https://p1.a.kwimgs.com/ootd.mp4");
   });
+
+  it("aggregates and deduplicates all-time Kling videos and images across POST /tasks and GET /v1/* endpoints", async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+
+      // 1. Modern POST /tasks (cursor pagination + video + image)
+      if (target.endsWith("/tasks") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        if (body.start_time) {
+          // Historical window: empty
+          return new Response(
+            JSON.stringify({ code: 0, data: { result: [], has_more: false } }),
+            { status: 200 }
+          );
+        }
+        if (!body.cursor) {
+          return new Response(
+            JSON.stringify({
+              code: 0,
+              data: {
+                has_more: true,
+                next_cursor: "cursor-page-2",
+                result: [
+                  {
+                    id: "9001001",
+                    status: "succeeded",
+                    create_time: 1734300000000,
+                    contents: [{ type: "prompt", text: "Luxury silk gown commercial" }],
+                    usage: { output_duration: "15" },
+                    outputs: [
+                      {
+                        id: "out-v1",
+                        type: "video",
+                        url: "https://p2-kling.klingai.com/v4/9001001.mp4?token=abc",
+                        duration: "15",
+                      },
+                    ],
+                  },
+                  {
+                    id: "9001002",
+                    status: "succeeded",
+                    product_type: "image",
+                    create_time: 1734200000000,
+                    outputs: [
+                      {
+                        id: "out-img-1",
+                        type: "image",
+                        url: "https://h1.inkwai.com/bs2/kling/9001002-1.png",
+                      },
+                      {
+                        id: "out-img-2",
+                        type: "image",
+                        url: "https://h1.inkwai.com/bs2/kling/9001002-2.png",
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              has_more: false,
+              result: [
+                {
+                  id: "9001003",
+                  status: "succeeded",
+                  create_time: 1734100000000,
+                  outputs: [
+                    {
+                      id: "out-fx-unified",
+                      type: "video",
+                      url: "https://p1.a.kwimgs.com/fx/9001003.mp4?sig=111",
+                      duration: "5",
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+
+      // 2. GET /v1/videos/effects returns overlapping task 9001003 with effect_scene + older all-time task 8000555
+      if (target.includes("/v1/videos/effects?pageNum=1")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: [
+              {
+                task_id: "9001003",
+                task_status: "succeed",
+                created_at: 1734100000000,
+                task_info: { effect_scene: "daily_ootd" },
+                task_result: {
+                  videos: [
+                    {
+                      id: "out-fx-unified",
+                      url: "https://p1.a.kwimgs.com/fx/9001003.mp4?sig=222",
+                      duration: "5",
+                    },
+                  ],
+                },
+              },
+              {
+                task_id: "8000555",
+                task_status: "succeed",
+                created_at: 1715000000000,
+                task_info: { effect_scene: "color_mixing" },
+                task_result: {
+                  videos: [
+                    {
+                      id: "out-old-fx",
+                      url: "https://p1.a.kwimgs.com/fx/8000555.mp4",
+                      duration: "5",
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+
+      // 3. GET /v1/images/kolors-virtual-try-on returns historical try-on image
+      if (target.includes("/v1/images/kolors-virtual-try-on?pageNum=1")) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: [
+              {
+                task_id: "7000111",
+                task_status: "succeed",
+                created_at: 1710000000, // seconds timestamp
+                task_result: {
+                  images: [
+                    {
+                      index: 0,
+                      url: "https://h1.inkwai.com/tryon/7000111.jpg",
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+
+      // Other /v1/* endpoints empty
+      return new Response(JSON.stringify({ code: 0, data: [] }), { status: 200 });
+    });
+
+    const provider = new KlingVideoProvider(
+      "https://api-singapore.klingai.com",
+      { apiKey: "kling-history-key" },
+      fetchMock as unknown as typeof fetch
+    );
+
+    const history = await provider.listAccountMediaHistory({ deep: false });
+
+    // 5 unique tasks: 9001001, 9001002, 9001003 (deduped across modern + v1_effects), 8000555, 7000111
+    expect(history.summary.totalTasks).toBe(5);
+    expect(history.summary.totalVideos).toBe(3);
+    expect(history.summary.totalImages).toBe(3);
+    expect(history.items.map((t) => t.taskId)).toEqual([
+      "9001001",
+      "9001002",
+      "9001003",
+      "8000555",
+      "7000111",
+    ]);
+
+    // Verify 9001003 merged modern_unified + v1_effects without duplicating video output
+    const mergedFx = history.items.find((t) => t.taskId === "9001003")!;
+    expect(mergedFx.source).toBe("v1_effects");
+    expect(mergedFx.effectScene).toBe("daily_ootd");
+    expect(mergedFx.outputs).toHaveLength(1);
+    expect(mergedFx.sourcesMatched).toContain("modern_unified");
+    expect(mergedFx.sourcesMatched).toContain("v1_effects");
+
+    // Verify prompt extracted from modern contents[]
+    expect(history.items[0].prompt).toBe("Luxury silk gown commercial");
+    expect(history.items[0].durationSeconds).toBe(15);
+
+    // Verify seconds-to-ms normalization on 7000111
+    const tryOn = history.items.find((t) => t.taskId === "7000111")!;
+    expect(tryOn.createdAtMs).toBe(1710000000 * 1000);
+    expect(tryOn.mediaKind).toBe("image");
+  });
 });

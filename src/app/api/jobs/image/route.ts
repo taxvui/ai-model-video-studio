@@ -181,23 +181,44 @@ export async function POST(req: Request) {
 
   let hydratedOutfit = data.outfit;
   if (data.outfit && data.outfit.referenceImages.length > 0 && !data.outfit.description?.trim()) {
-    const outfitLabels: string[] = [];
-    for (const oRef of data.outfit.referenceImages.slice(0, 3)) {
-      if (!oRef.startsWith("atlas:")) continue;
-      const parsedOutfit = parseAtlasReference(oRef);
-      const outfitRecord = await db.getAtlasAssetById(parsedOutfit.atlasId);
-      if (outfitRecord) {
-        const tagDesc =
-          outfitRecord.styleTags.length > 0
-            ? outfitRecord.styleTags.join(", ")
-            : outfitRecord.names?.en || outfitRecord.title;
-        if (tagDesc) outfitLabels.push(tagDesc);
+    const hasCustomUploadedOutfit = data.outfit.referenceImages.some((r) =>
+      r.startsWith("asset:")
+    );
+    // Only auto-hydrate Atlas tag text when ALL outfit references are Costume Atlas items
+    // (never overwrite or bias a custom uploaded outfit photo with stale Atlas tags!)
+    if (!hasCustomUploadedOutfit) {
+      const outfitSpecs: string[] = [];
+      for (const oRef of data.outfit.referenceImages.slice(0, 3)) {
+        if (!oRef.startsWith("atlas:")) continue;
+        const parsedOutfit = parseAtlasReference(oRef);
+        const outfitRecord = await db.getAtlasAssetById(parsedOutfit.atlasId);
+        if (outfitRecord) {
+          const core = [
+            outfitRecord.colorKey,
+            outfitRecord.materialKey,
+            outfitRecord.category,
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const tags =
+            outfitRecord.styleTags.length > 0
+              ? outfitRecord.styleTags.join(", ")
+              : "";
+          const spec = [core, tags ? `(${tags})` : ""].filter(Boolean).join(" ");
+          if (spec) outfitSpecs.push(spec);
+        }
       }
-    }
-    if (outfitLabels.length > 0) {
+      if (outfitSpecs.length > 0) {
+        hydratedOutfit = {
+          ...data.outfit,
+          description: `1:1 exact visual clone of the attached Outfit Reference (${outfitSpecs.join(" + ")}) — preserve exact cut, seams, color shade, and construction without modification`,
+        };
+      }
+    } else {
       hydratedOutfit = {
         ...data.outfit,
-        description: `Exact garments from reference: ${outfitLabels.join(" + ")}`,
+        description:
+          "1:1 exact visual clone of the attached uploaded Outfit Reference image — replicate exact garment design, cut, neckline, sleeves, length, fabric texture, pattern, and color hues with zero design modification",
       };
     }
   }

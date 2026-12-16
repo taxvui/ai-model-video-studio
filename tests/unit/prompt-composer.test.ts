@@ -70,16 +70,86 @@ describe("Prompt Composer", () => {
       "MASTER POSE, BODY GEOMETRY & CAMERA ANGLE BLUEPRINT"
     );
     expect(result.orderedReferenceRefs[1].inlineInstruction).toContain(
-      "DO NOT COPY ITS CLOSE-UP FRAMING OR EYE-LEVEL CAMERA"
+      "AUTHORITATIVE 1:1 FACIAL IDENTITY LOCK"
+    );
+    expect(result.orderedReferenceRefs[1].inlineInstruction).toContain(
+      "DISCARD PORTRAIT CLOTHING"
     );
     expect(result.orderedReferenceRefs[2].inlineInstruction).toContain(
-      "DO NOT COPY ITS RIGID FRONT-STANDING POSTURE"
+      "AUTHORITATIVE 1:1 OUTFIT & GARMENT BLUEPRINT"
+    );
+    expect(result.orderedReferenceRefs[2].inlineInstruction).toContain(
+      "STRICT FACE & HEAD EXCLUSION"
     );
     expect(result.finalPromptText).toContain(
       "STRICT POSE, FRAMING & CAMERA ANGLE EXECUTION"
     );
     expect(result.finalPromptText).toContain("NEVER invent extra logos");
     expect(result.finalPromptText).toContain("AVOID: blurry text, extra fingers");
+  });
+
+  it("excludes conflicting atlas:model:* reference when primary_face and outfit are set to prevent face/outfit cross-contamination", () => {
+    const withFaceAndAtlasModel = composeStructuredImagePrompt({
+      model: "gemini-3-pro-image",
+      character: {
+        referenceImage: "asset:user-face-1",
+        modelBodyRef: "atlas:model:styling-99",
+        identityLock: true,
+      },
+      outfit: {
+        referenceImages: ["asset:user-outfit-1"],
+        outfitLock: true,
+      },
+      pose: {
+        referenceImages: ["atlas:pose:full_sexy_P001@front"],
+        poseLock: true,
+      },
+      scene: "Studio",
+      style: "commercial",
+      realismLevel: "photorealistic",
+      lighting: "Soft key light",
+      cameraAngle: "front",
+      lens: "50mm",
+      depthOfField: "natural",
+      aspectRatio: "9:16",
+      resolution: "2K",
+    });
+
+    expect(withFaceAndAtlasModel.orderedReferenceRefs.map((r) => r.role)).toEqual([
+      "pose",
+      "primary_face",
+      "outfit",
+    ]);
+
+    // Conversely, when NO separate primary_face is picked and user only chose modelBodyRef + outfit, model_body is retained with clothing ignored
+    const onlyModelAndOutfit = composeStructuredImagePrompt({
+      model: "gemini-3-pro-image",
+      character: {
+        modelBodyRef: "atlas:model:styling-99",
+        identityLock: true,
+      },
+      outfit: {
+        referenceImages: ["asset:user-outfit-1"],
+        outfitLock: true,
+      },
+      scene: "Studio",
+      style: "commercial",
+      realismLevel: "photorealistic",
+      lighting: "Soft key light",
+      cameraAngle: "front",
+      lens: "50mm",
+      depthOfField: "natural",
+      aspectRatio: "9:16",
+      resolution: "2K",
+    });
+
+    expect(onlyModelAndOutfit.orderedReferenceRefs.map((r) => r.role)).toEqual([
+      "model_body",
+      "outfit",
+    ]);
+    expect(onlyModelAndOutfit.orderedReferenceRefs[0].inlineInstruction).toContain(
+      "COMPLETELY IGNORE AND DISCARD all clothing/garments worn in this image"
+    );
   });
 
   it("maps high/low/side/diagonal @angle tokens to non-contradictory camera geometry and full-body lens", () => {

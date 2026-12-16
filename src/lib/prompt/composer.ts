@@ -238,38 +238,70 @@ function buildInlineSlotInstruction(
   role: ReferenceSlotInput["role"],
   hasPoseBlueprint: boolean,
   framingDirective: string,
-  cameraDirective: string
+  cameraDirective: string,
+  hasDedicatedOutfitRef: boolean
 ): string {
   switch (role) {
     case "pose":
       return [
-        `[Reference Image #${slot} — MASTER POSE, BODY GEOMETRY & CAMERA ANGLE BLUEPRINT (HIGHEST SPATIAL PRIORITY)]:`,
-        "Use this figure/mannequin image strictly as the exact 3D structural skeleton, body posture, and camera viewpoint blueprint.",
+        `[Reference Image #${slot} — MASTER POSE, BODY GEOMETRY & CAMERA ANGLE BLUEPRINT (SPATIAL SKELETON ONLY)]:`,
+        "Use this figure/mannequin image ONLY as the 3D structural skeleton, body posture, and camera viewpoint blueprint.",
         `1. CAMERA & PERSPECTIVE: ${cameraDirective}.`,
         `2. FRAMING & SCALE: ${framingDirective}`,
-        "3. ANATOMICAL LOCK: Replicate the exact head tilt and face rotation (follow the head center-line crosshairs if drawn), neck angle, shoulder tilt, spine arch, hip contrapposto, left/right arm bends, wrist/hand placement, leg stance, knee bend, and foot/tiptoe position.",
-        "4. REAL HUMAN CONVERSION: Replace the blank line-art/mannequin body completely with photorealistic human anatomy, real skin, real facial features, and real fabric clothing — NEVER render mannequin ball-joints, construction lines, crosshairs, or wireframe contours.",
+        "3. ANATOMICAL LOCK: Replicate the exact head tilt and face rotation (follow head center-line crosshairs if drawn), neck angle, shoulder tilt, spine arch, hip contrapposto, left/right arm bends, wrist/hand placement, leg stance, knee bend, and foot position.",
+        "4. ZERO APPEARANCE LEAKAGE: Replace the blank mannequin completely with photorealistic human skin, the exact face from the Facial Identity Reference, and the exact clothing from the Outfit Reference — NEVER render mannequin joints, lines, or blank face.",
       ].join(" ");
     case "primary_face":
-      return hasPoseBlueprint
-        ? `[Reference Image #${slot} — FACIAL IDENTITY SOURCE ONLY (DO NOT COPY ITS CLOSE-UP FRAMING OR EYE-LEVEL CAMERA)]: Transfer ONLY this person's facial identity (eye shape, nose, lips, jawline, skin tone, and hair style/color) onto the head of the subject. COMPLETELY IGNORE this portrait's tight head-and-shoulders crop, straight-on eye-level camera, and neutral posture — rotate, tilt, and scale the face naturally to match the head orientation and camera elevation of Reference Image #1 (Pose Blueprint).`
-        : `[Reference Image #${slot} — PRIMARY FACIAL IDENTITY]: Use this image as the authoritative facial identity reference (facial structure, eyes, nose, jawline, skin tone, hair style/color).`;
+      return [
+        `[Reference Image #${slot} — AUTHORITATIVE 1:1 FACIAL IDENTITY LOCK (DO NOT ALTER FACE; IGNORE ANY CLOTHING IN THIS PORTRAIT)]:`,
+        "1. STRICT BIOMETRIC FACE CLONE: Preserve 100% of this exact person's facial identity — exact face & skull shape, forehead/hairline, eyebrow shape, eye geometry & eyelid crease, iris color, nose bridge & tip, philtrum, lip shape & fullness, cheekbones, jawline, chin, skin tone/undertone, and hairstyle/hair color.",
+        "2. DO NOT MODIFY OR GENERICIZE FACE: Never substitute a different person, never average with any other image, and never alter facial proportions.",
+        hasDedicatedOutfitRef
+          ? "3. DISCARD PORTRAIT CLOTHING: Completely ignore and remove any shirt, collar, neckline, or garment visible below the neck in this portrait — dress the body EXCLUSIVELY in the Outfit Reference."
+          : "",
+        hasPoseBlueprint
+          ? "4. IGNORE PORTRAIT CROP/CAMERA: Ignore this portrait's tight head-and-shoulders crop and straight-on camera — rotate and scale this exact head naturally onto the body posture and camera angle of Reference Image #1 (Pose Blueprint)."
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
     case "model_body":
-      return hasPoseBlueprint
-        ? `[Reference Image #${slot} — BODY PROPORTIONS & STYLING VIBE ONLY]: Match overall physique proportions and model styling vibe while keeping the exact facial identity and locking 100% of the posture and camera angle to Reference Image #1 (Pose Blueprint).`
-        : `[Reference Image #${slot} — MODEL STYLING & PHYSIQUE REFERENCE]: Follow body proportions and model styling accurately.`;
+      return [
+        `[Reference Image #${slot} — MODEL PHYSIQUE${hasDedicatedOutfitRef ? " ONLY (COMPLETELY IGNORE CLOTHING IN THIS PHOTO)" : " & APPEARANCE"}]:`,
+        "Use for body build/physique proportions.",
+        hasDedicatedOutfitRef
+          ? "CRITICAL: COMPLETELY IGNORE AND DISCARD all clothing/garments worn in this image — dress the subject 100% in the Outfit Reference."
+          : "Do NOT override the primary Facial Identity Reference if one is provided.",
+      ].join(" ");
     case "outfit":
-      return hasPoseBlueprint
-        ? `[Reference Image #${slot} — WARDROBE GARMENTS & ACCESSORIES SOURCE ONLY (DO NOT COPY ITS RIGID FRONT-STANDING POSTURE)]: Dress the subject in these exact clothing items, fabric textures, colors, footwear, and accessories. COMPLETELY IGNORE the straight front-facing invisible-mannequin stance of this garment photo — bend, drape, fold, and perspective-rotate the garments naturally onto the exact body posture and camera angle of Reference Image #1 (Pose Blueprint).`
-        : `[Reference Image #${slot} — OUTFIT DESIGN REFERENCE]: Replicate exact garment silhouette, cut, fabric texture, seams, footwear, and colors.`;
+      return [
+        `[Reference Image #${slot} — AUTHORITATIVE 1:1 OUTFIT & GARMENT BLUEPRINT (EXACT DESIGN CLONE — ZERO REDESIGN; IGNORE ANY FACE IN THIS PHOTO)]:`,
+        "1. STRICT 1:1 GARMENT REPRODUCTION: Dress the model in this EXACT outfit with zero creative alteration. Replicate 100% of the garment cut, silhouette, neckline/collar shape, shoulder/sleeve construction, bodice structure, waist seam, skirt/trouser length and pleat/hem geometry, fabric weave/sheen/translucency, exact color hues, print/pattern placement, lace/embroidery/ribbons/buttons/zippers/straps, hosiery/socks, and footwear.",
+        "2. NO DESIGN CHANGES ALLOWED: Do NOT redesign, simplify, modernize, swap fabrics, change colors, add unrequested jackets/belts/accessories, or omit details shown in this outfit reference.",
+        "3. STRICT FACE & HEAD EXCLUSION: If a human model, face, head, or hair appears wearing the clothes in this outfit photo, COMPLETELY IGNORE AND DISCARD that person's face, head, and hair — keep 100% of the face and hair from the Facial Identity Reference!",
+        hasPoseBlueprint
+          ? "4. NATURAL POSE DRAPING ONLY: Ignore the static standing posture of this outfit photo — deform, fold, and perspective-rotate these exact garments naturally onto the 3D limb posture and camera angle of Reference Image #1 (Pose Blueprint)."
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
     case "accessory":
-      return `[Reference Image #${slot} — ACCESSORY REFERENCE]: Match exact accessory shape, material, color, and natural placement on the posed subject.`;
+      return `[Reference Image #${slot} — EXACT ACCESSORY BLUEPRINT]: Replicate 100% of this accessory's exact shape, hardware, material, color, and natural placement without redesigning it. Ignore any human face if visible.`;
     case "product":
-      return `[Reference Image #${slot} — COMMERCIAL PRODUCT FIDELITY REFERENCE]: Preserve exact physical shape, proportions, packaging, colors, label typography, and brand logo without alteration, positioned naturally in the subject's active hand or interaction point.`;
+      return `[Reference Image #${slot} — COMMERCIAL PRODUCT FIDELITY LOCK]: Preserve exact physical shape, proportions, packaging, colors, label typography, and brand logo 1:1 without alteration.`;
     case "character_approved":
-      return hasPoseBlueprint
-        ? `[Reference Image #${slot} — SECONDARY IDENTITY REINFORCEMENT ONLY]: Reinforces the same person's identity consistency. DO NOT copy the pose, background, or camera angle from this previous shot — obey Reference Image #1 for pose and camera.`
-        : `[Reference Image #${slot} — APPROVED CHARACTER CONSISTENCY REFERENCE]: Reinforces the exact same person across shots.`;
+      return [
+        `[Reference Image #${slot} — SECONDARY FACIAL IDENTITY REINFORCEMENT ONLY]:`,
+        "Reinforces the exact same person's facial identity from an approved Character Profile shot.",
+        hasDedicatedOutfitRef
+          ? "CRITICAL: COMPLETELY IGNORE any outfit/clothing worn in this previous shot — dress the subject 100% in the Outfit Reference."
+          : "",
+        hasPoseBlueprint
+          ? "Ignore the pose, framing, background, and camera angle from this previous shot."
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
     default:
       return `[Reference Image #${slot}]: Visual reference.`;
   }
@@ -383,6 +415,7 @@ export function composeStructuredImagePrompt(
   // anchors canvas framing, 3D camera elevation/azimuth, and limb geometry to the Pose Blueprint
   // rather than to the close-up front face portrait or straight-standing ghost-mannequin outfit!
   const orderedReferenceRefs: OrderedReferenceEntry[] = [];
+  const hasDedicatedOutfitRef = structuredJson.outfit.referenceImages.length > 0;
 
   const pushRef = (role: ReferenceSlotInput["role"], ref?: string) => {
     if (!ref || !ref.trim()) return;
@@ -402,7 +435,8 @@ export function composeStructuredImagePrompt(
         role,
         hasPoseRef,
         framingInfo.framingDirective,
-        angleGeo.cameraDirective
+        angleGeo.cameraDirective,
+        hasDedicatedOutfitRef
       ),
     });
   };
@@ -411,12 +445,28 @@ export function composeStructuredImagePrompt(
     pushRef("pose", poseRef);
   }
   pushRef("primary_face", structuredJson.character.referenceImage);
-  if (
-    structuredJson.character.modelBodyRef &&
-    structuredJson.character.modelBodyRef !== structuredJson.character.referenceImage
-  ) {
+
+  // CRITICAL ANTI-CONTAMINATION GUARD:
+  // Atlas "model" items (Portrait Atlas `sec=styling`) depict DIFFERENT people wearing DIFFERENT outfits.
+  // When `primary_face` is present, sending `atlas:model:*` or any `modelBodyRef` alongside a dedicated `outfit`
+  // cross-contaminates both the face and garment design!
+  // Only include `model_body` when NO `primary_face` was chosen, OR when it comes from a CharacterProfile with no outfit conflict.
+  const hasPrimaryFace = Boolean(structuredJson.character.referenceImage?.trim());
+  const modelBodyIsAtlasStyling = Boolean(
+    structuredJson.character.modelBodyRef?.startsWith("atlas:model:")
+  );
+  const shouldIncludeModelBody =
+    Boolean(structuredJson.character.modelBodyRef) &&
+    structuredJson.character.modelBodyRef !== structuredJson.character.referenceImage &&
+    (!hasPrimaryFace ||
+      (!modelBodyIsAtlasStyling &&
+        (!structuredJson.character.identityLock || Boolean(structuredJson.character.profileId)) &&
+        !hasDedicatedOutfitRef));
+
+  if (shouldIncludeModelBody) {
     pushRef("model_body", structuredJson.character.modelBodyRef);
   }
+
   for (const outfitRef of structuredJson.outfit.referenceImages) {
     pushRef("outfit", outfitRef);
   }
@@ -485,17 +535,24 @@ export function composeStructuredImagePrompt(
     sections.push(`2. MULTIMODAL REFERENCE BINDING (DO NOT CROSS-MIX ROLES):\n${slotSummaryLines.join("\n")}`);
   }
 
+  const faceSlots = orderedReferenceRefs
+    .filter((r) => r.role === "primary_face")
+    .map((r) => `#${r.slot}`);
+  const outfitSlots = orderedReferenceRefs
+    .filter((r) => r.role === "outfit")
+    .map((r) => `#${r.slot}`);
+
   sections.push(
     [
-      "3. SUBJECT & FACIAL IDENTITY:",
+      `3. STRICT 1:1 FACIAL IDENTITY LOCK${faceSlots.length ? ` (SOURCE: Reference Image ${faceSlots.join(", ")})` : ""}:`,
       structuredJson.character.identityDescription ||
-        "Photorealistic human model matching the facial identity reference.",
+        "Photorealistic human model whose face is an exact 1:1 match to the Facial Identity Reference.",
       structuredJson.character.hair ? `Hair: ${structuredJson.character.hair}.` : "",
       structuredJson.character.distinguishingFeatures
         ? `Distinguishing traits: ${structuredJson.character.distinguishingFeatures}.`
         : "",
       structuredJson.character.identityLock
-        ? "IDENTITY LOCK ACTIVE: Preserve the exact person's facial structure, eyes, nose, lips, skin tone, and hair while turning/tilting their head naturally to match the required pose and camera angle."
+        ? "NON-NEGOTIABLE FACE FIDELITY: Preserve the exact person's facial bone structure, eye shape, eyelid fold, iris color, nose bridge/tip, lip contour, jawline, chin, skin tone, and hairstyle without any alteration, beautification drift, or face-averaging. NEVER copy a face from an outfit reference image, and NEVER copy clothing from the face reference image."
         : "",
     ]
       .filter(Boolean)
@@ -508,12 +565,16 @@ export function composeStructuredImagePrompt(
   ) {
     sections.push(
       [
-        "4. WARDROBE & NATURAL GARMENT DRAPING:",
-        structuredJson.outfit.description ||
-          "Dress the model in the exact outfit, footwear, and accessories shown in the outfit reference image(s).",
-        "Adapt fabric folds, hem drape, sleeves, and footwear perspective naturally to the model's posed limbs and camera viewpoint.",
+        `4. STRICT 1:1 OUTFIT & GARMENT DESIGN CLONE${outfitSlots.length ? ` (SOURCE: Reference Image ${outfitSlots.join(", ")})` : ""}:`,
+        structuredJson.outfit.referenceImages.length > 0
+          ? `Replicate the exact garment design shown in Reference Image ${outfitSlots.join(", ")} down to every seam, cut, neckline, collar, sleeve length, silhouette, hem length, fabric texture, pattern/print, button/zipper/ribbon/strap detail, and exact color hue.`
+          : "",
+        structuredJson.outfit.description
+          ? `Garment specification: ${structuredJson.outfit.description}.`
+          : "",
+        "ZERO REDESIGN POLICY: Do NOT alter the garment design, do NOT invent extra layers/jackets/belts/patterns, do NOT omit cutouts/trims/accessories shown in the outfit reference, and do NOT carry over any clothing from the face portrait. Adapt only natural cloth folds and perspective to fit the model's pose.",
         structuredJson.outfit.outfitLock
-          ? "OUTFIT LOCK ACTIVE: Keep the exact garment design, colors, and materials without inventing different clothes."
+          ? "OUTFIT LOCK ACTIVE: 100% design, color, pattern, and material fidelity to the Outfit Reference Image is mandatory."
           : "",
       ]
         .filter(Boolean)
@@ -563,7 +624,7 @@ export function composeStructuredImagePrompt(
   );
 
   sections.push(
-    "CRITICAL GUARDRAILS: Never render mannequin joints, sketch lines, or headless ghost-mannequin artifacts. Never let a close-up face reference override a full-body or angled pose reference. Do not fabricate unrequested logos, watermarks, or random text."
+    "CRITICAL GUARDRAILS: (1) Never alter, swap, or blend the model's facial identity — if an outfit reference image contains a human face, discard that face completely and keep ONLY the face from the Facial Identity Reference. (2) Never modify, redesign, recolor, simplify, or add/remove pieces from the Outfit Reference design, and never let clothing from the Face Portrait bleed into the outfit. (3) Never render mannequin joints, sketch lines, or headless ghost-mannequin artifacts. (4) Do not fabricate unrequested logos, watermarks, or random text."
   );
 
   if (structuredJson.negativePrompt) {

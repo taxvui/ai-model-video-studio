@@ -109,6 +109,7 @@ export function AtlasBrowser({
 
   const [selectedAngles, setSelectedAngles] = useState<Record<string, string>>({});
   const [uploading, setUploading] = useState(false);
+  const [multiOutfitLayering, setMultiOutfitLayering] = useState(false);
 
   const fetchCatalog = useCallback(async () => {
     setLoading(true);
@@ -174,8 +175,13 @@ export function AtlasBrowser({
 
   function toggleSelect(chip: SelectedReferenceChip, angle?: string) {
     if (kind === "face") {
+      const removing = matchesRefItem(draft.faceRef?.ref, chip.ref);
       updateDraft({
-        faceRef: matchesRefItem(draft.faceRef?.ref, chip.ref) ? undefined : chip,
+        faceRef: removing ? undefined : chip,
+        // Clear unrelated Atlas styling portrait (which depicts a different person & outfit) to guarantee 1:1 face & outfit fidelity
+        ...(draft.modelRef?.ref.startsWith("atlas:model:")
+          ? { modelRef: undefined }
+          : {}),
       });
     } else if (kind === "model") {
       updateDraft({
@@ -186,7 +192,9 @@ export function AtlasBrowser({
       updateDraft({
         outfitRefs: exists
           ? draft.outfitRefs.filter((o) => !matchesRefItem(o.ref, chip.ref))
-          : [...draft.outfitRefs, chip],
+          : multiOutfitLayering
+            ? [...draft.outfitRefs, chip]
+            : [chip],
       });
     } else {
       const existingPose = draft.poseRefs.find((p) => matchesRefItem(p.ref, chip.ref));
@@ -234,12 +242,21 @@ export function AtlasBrowser({
         thumbUrl: asset.signedUrl,
       };
       if (kind === "face") {
-        updateDraft({ faceRef: chip });
+        updateDraft({
+          faceRef: chip,
+          ...(draft.modelRef?.ref.startsWith("atlas:model:")
+            ? { modelRef: undefined }
+            : {}),
+        });
       } else if (kind === "model") {
         updateDraft({ modelRef: chip });
       } else if (kind === "outfit") {
-        if (!draft.outfitRefs.some((o) => o.ref === chip.ref)) {
-          updateDraft({ outfitRefs: [...draft.outfitRefs, chip] });
+        if (multiOutfitLayering) {
+          if (!draft.outfitRefs.some((o) => o.ref === chip.ref)) {
+            updateDraft({ outfitRefs: [...draft.outfitRefs, chip] });
+          }
+        } else {
+          updateDraft({ outfitRefs: [chip] });
         }
       } else if (kind === "pose") {
         if (!draft.poseRefs.some((p) => p.ref === chip.ref)) {
@@ -311,9 +328,30 @@ export function AtlasBrowser({
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400" />
           <span>
             {locale === "vi"
-              ? "Bộ dữ liệu Portrait Atlas (CC0 1.0) chỉ lọc theo mã mẫu, kiểu tóc và phong cách hiển thị — hệ thống không tự suy đoán thuộc tính nhạy cảm từ khuôn mặt."
-              : "Portrait Atlas (CC0 1.0) filters strictly by model code, hair length, and styling metadata — no sensitive attributes are inferred from faces."}
+              ? "Bộ dữ liệu Portrait Atlas (CC0 1.0) chỉ lọc theo mã mẫu, kiểu tóc và phong cách hiển thị — hệ thống khóa nhận diện khuôn mặt 1:1 và không tự suy đoán thuộc tính nhạy cảm."
+              : "Portrait Atlas (CC0 1.0) filters strictly by model code, hair length, and styling metadata — 1:1 facial identity lock with no sensitive attribute inference."}
           </span>
+        </div>
+      )}
+
+      {kind === "outfit" && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+          <div className="flex items-start gap-2">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+            <span>
+              {locale === "vi"
+                ? "Mặc định chọn 1 bộ trang phục chuẩn 1:1 (tự động thay thế bộ cũ để Gemini không trộn lẫn thiết kế). Bật 'Phối nhiều món' bên phải nếu bạn muốn ghép áo + quần rời."
+                : "Defaults to strict 1:1 single-outfit selection (replaces previous outfit so Gemini never mixes garment designs). Enable 'Multi-piece Layering' to combine separate pieces."}
+            </span>
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-emerald-500/40 bg-black/25 px-3 py-1.5 font-semibold text-emerald-100">
+            <input
+              type="checkbox"
+              checked={multiOutfitLayering}
+              onChange={(e) => setMultiOutfitLayering(e.target.checked)}
+            />
+            {locale === "vi" ? "Phối nhiều món (Layering)" : "Multi-piece Layering"}
+          </label>
         </div>
       )}
 

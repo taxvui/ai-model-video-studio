@@ -112,6 +112,7 @@ export default function ImageStudioPage() {
   );
   const [autoVariations, setAutoVariations] = useState(false);
   const [poseLock, setPoseLock] = useState(true);
+  const [layerOutfitUpload, setLayerOutfitUpload] = useState(false);
   const [outfitDescription, setOutfitDescription] = useState("");
   const [poseDescription, setPoseDescription] = useState("");
 
@@ -298,8 +299,19 @@ export default function ImageStudioPage() {
         label: asset.label,
         thumbUrl: asset.signedUrl,
       };
-      if (kind === "face") updateDraft({ faceRef: chip });
-      if (kind === "outfit") updateDraft({ outfitRefs: [...draft.outfitRefs, chip] });
+      if (kind === "face") {
+        updateDraft({
+          faceRef: chip,
+          ...(draft.modelRef?.ref.startsWith("atlas:model:")
+            ? { modelRef: undefined }
+            : {}),
+        });
+      }
+      if (kind === "outfit") {
+        updateDraft({
+          outfitRefs: layerOutfitUpload ? [...draft.outfitRefs, chip] : [chip],
+        });
+      }
       if (kind === "pose") updateDraft({ poseRefs: [...draft.poseRefs, chip] });
       if (kind === "product") {
         updateDraft({
@@ -568,6 +580,172 @@ export default function ImageStudioPage() {
           </p>
         </div>
 
+        {/* Live Active Reference Visual Strip (1:1 Face, 1:1 Outfit, Pose, Product) */}
+        {(draft.faceRef ||
+          draft.modelRef ||
+          draft.outfitRefs.length > 0 ||
+          draft.poseRefs.length > 0 ||
+          draft.productRef) && (
+          <div className="studio-card space-y-2.5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-indigo-300">
+                {locale === "vi"
+                  ? "Bộ ảnh tham chiếu gốc đang khóa cho Gemini (1:1 Khuôn mặt & 1:1 Trang phục):"
+                  : "Active Locked Reference Blueprints for Gemini (1:1 Face & 1:1 Outfit):"}
+              </span>
+              {draft.outfitRefs.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateDraft({
+                      outfitRefs: [draft.outfitRefs[draft.outfitRefs.length - 1]],
+                    })
+                  }
+                  className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  {locale === "vi"
+                    ? `Đang có ${draft.outfitRefs.length} trang phục — Chỉ giữ mẫu mới nhất`
+                    : `${draft.outfitRefs.length} outfits active — Keep latest only`}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {/* Face Chip */}
+              {(draft.faceRef || draft.modelRef) && (
+                <div className="flex items-center gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-2 text-xs">
+                  <img
+                    src={
+                      draft.faceRef?.thumbUrl ||
+                      (draft.faceRef?.ref.startsWith("atlas:")
+                        ? `/api/atlas/preview?id=${encodeURIComponent(draft.faceRef.ref)}&variant=thumb`
+                        : draft.modelRef?.thumbUrl ||
+                          (draft.modelRef?.ref.startsWith("atlas:")
+                            ? `/api/atlas/preview?id=${encodeURIComponent(draft.modelRef.ref)}&variant=thumb`
+                            : ""))
+                    }
+                    alt="Face Ref"
+                    className="h-12 w-10 shrink-0 rounded-lg bg-black/30 object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-bold text-emerald-300">
+                      {locale === "vi" ? "KHUÔN MẶT 1:1" : "1:1 FACE LOCK"}
+                    </div>
+                    <div className="truncate font-medium">
+                      {draft.faceRef?.label || draft.modelRef?.label}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDraft({ faceRef: undefined, modelRef: undefined })
+                    }
+                    className="text-rose-300 hover:text-rose-200"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* Outfit Chips */}
+              {draft.outfitRefs.map((o) => (
+                <div
+                  key={o.ref}
+                  className="flex items-center gap-2.5 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/10 p-2 text-xs"
+                >
+                  <img
+                    src={
+                      o.thumbUrl ||
+                      (o.ref.startsWith("atlas:")
+                        ? `/api/atlas/preview?id=${encodeURIComponent(o.ref)}&variant=thumb`
+                        : "")
+                    }
+                    alt={o.label}
+                    className="h-12 w-10 shrink-0 rounded-lg bg-black/30 object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-bold text-fuchsia-300">
+                      {locale === "vi" ? "TRANG PHỤC 1:1" : "1:1 OUTFIT LOCK"}
+                    </div>
+                    <div className="truncate font-medium">{o.label}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDraft({
+                        outfitRefs: draft.outfitRefs.filter((x) => x.ref !== o.ref),
+                      })
+                    }
+                    className="text-rose-300 hover:text-rose-200"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+
+              {/* Primary Pose Chip */}
+              {draft.poseRefs[0] && (
+                <div className="flex items-center gap-2.5 rounded-xl border border-sky-500/35 bg-sky-500/10 p-2 text-xs">
+                  <img
+                    src={
+                      draft.poseRefs[0].thumbUrl ||
+                      (draft.poseRefs[0].ref.startsWith("atlas:")
+                        ? `/api/atlas/preview?id=${encodeURIComponent(draft.poseRefs[0].ref)}&variant=thumb`
+                        : "")
+                    }
+                    alt={draft.poseRefs[0].label}
+                    className="h-12 w-10 shrink-0 rounded-lg bg-black/30 object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-bold text-sky-300">
+                      {locale === "vi"
+                        ? `TƯ THẾ (${draft.poseRefs.length})`
+                        : `POSE (${draft.poseRefs.length})`}
+                    </div>
+                    <div className="truncate font-medium">
+                      {draft.poseRefs[0].label}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateDraft({ poseRefs: [] })}
+                    className="text-rose-300 hover:text-rose-200"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* Product Chip */}
+              {draft.productRef && (
+                <div className="flex items-center gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-2 text-xs">
+                  {draft.productRef.thumbUrl && (
+                    <img
+                      src={draft.productRef.thumbUrl}
+                      alt={draft.productRef.label}
+                      className="h-12 w-10 shrink-0 rounded-lg bg-black/30 object-cover"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[10px] font-bold text-amber-300">
+                      {locale === "vi" ? "SẢN PHẨM 1:1" : "1:1 PRODUCT"}
+                    </div>
+                    <div className="truncate font-medium">
+                      {draft.productName || draft.productRef.label}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateDraft({ productRef: undefined })}
+                    className="text-rose-300 hover:text-rose-200"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 6-Step Progress Bar */}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           {t.imageWizard.steps.map((label, idx) => (
@@ -726,14 +904,27 @@ export default function ImageStudioPage() {
               </div>
             </div>
 
-            <label className="flex w-fit items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold">
-              <input
-                type="checkbox"
-                checked={draft.outfitLock}
-                onChange={(e) => updateDraft({ outfitLock: e.target.checked })}
-              />
-              {t.imageWizard.outfitLock}
-            </label>
+            <div className="flex flex-wrap gap-3">
+              <label className="flex w-fit items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold">
+                <input
+                  type="checkbox"
+                  checked={draft.outfitLock}
+                  onChange={(e) => updateDraft({ outfitLock: e.target.checked })}
+                />
+                {t.imageWizard.outfitLock}
+              </label>
+
+              <label className="flex w-fit items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold">
+                <input
+                  type="checkbox"
+                  checked={layerOutfitUpload}
+                  onChange={(e) => setLayerOutfitUpload(e.target.checked)}
+                />
+                {locale === "vi"
+                  ? "Phối ghép nhiều món khi tải ảnh lên (Tắt = Thay thế đúng 1 mẫu trang phục 1:1)"
+                  : "Layer multiple pieces on upload (Off = Replace with exact 1:1 single outfit)"}
+              </label>
+            </div>
 
             <div>
               <label className="mb-1 block text-xs font-semibold">

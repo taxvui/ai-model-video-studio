@@ -1,15 +1,26 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  Archive,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CloudDownload,
+  Copy,
+  Database,
   Download,
-  RefreshCw,
-  Trash2,
-  Video,
+  History,
   Image as ImageIcon,
+  Loader2,
+  RefreshCw,
+  Search,
+  Shirt,
+  Sparkles,
+  Trash2,
+  UserCheck,
+  Video,
 } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
@@ -53,10 +64,63 @@ interface HistoryJobDTO {
   mergedVideos?: MergedFullVideoItem[];
 }
 
+interface KlingCloudOutputDTO {
+  id: string;
+  type: "video" | "image";
+  url: string;
+  watermarkUrl?: string;
+  durationSeconds?: number;
+  index: number;
+  proxyUrl: string;
+  downloadUrl: string;
+  savedAssetId: string | null;
+  savedSignedUrl: string | null;
+}
+
+interface KlingCloudTaskDTO {
+  taskId: string;
+  externalTaskId?: string;
+  source: string;
+  sourceLabel: string;
+  sourcesMatched: string[];
+  mediaKind: "video" | "image" | "mixed";
+  status: "queued" | "processing" | "completed" | "failed";
+  rawStatus: string;
+  statusMessage?: string;
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt?: string;
+  durationSeconds?: number;
+  prompt?: string;
+  modelName?: string;
+  effectScene?: string;
+  studioJobId: string | null;
+  outputs: KlingCloudOutputDTO[];
+}
+
+interface KlingCloudSummaryDTO {
+  totalTasks: number;
+  totalVideos: number;
+  totalImages: number;
+  completedTasks: number;
+  processingTasks: number;
+  failedTasks: number;
+  sourcesQueried: number;
+  sourcesWithData: string[];
+  deepScan: boolean;
+}
+
+const KLING_PAGE_SIZE = 12;
+
 export default function HistoryPage() {
   const router = useRouter();
-  const { locale, user, t, updateDraft, pushToast } = useStudio();
+  const { locale, user, t, draft, updateDraft, pushToast } = useStudio();
 
+  const [activeTab, setActiveTab] = useState<"studio" | "kling_cloud">(
+    "studio"
+  );
+
+  // Studio DB Job History state
   const [jobs, setJobs] = useState<HistoryJobDTO[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -68,6 +132,28 @@ export default function HistoryPage() {
   const [dateFrom, setDateFrom] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
+  // Kling Cloud API All-Time History state
+  const [klingTasks, setKlingTasks] = useState<KlingCloudTaskDTO[]>([]);
+  const [klingSummary, setKlingSummary] = useState<KlingCloudSummaryDTO | null>(
+    null
+  );
+  const [klingLoadedOnce, setKlingLoadedOnce] = useState(false);
+  const [klingLoading, setKlingLoading] = useState(false);
+  const [klingDeepScanning, setKlingDeepScanning] = useState(false);
+  const [klingError, setKlingError] = useState<string | null>(null);
+
+  const [klingKindFilter, setKlingKindFilter] = useState<
+    "all" | "video" | "image"
+  >("all");
+  const [klingStatusFilter, setKlingStatusFilter] = useState<string>("all");
+  const [klingSourceFilter, setKlingSourceFilter] = useState<string>("all");
+  const [klingSearch, setKlingSearch] = useState("");
+  const [klingPage, setKlingPage] = useState(1);
+  const [importingKeys, setImportingKeys] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [batchArchiving, setBatchArchiving] = useState(false);
+
   const loadJobs = useCallback(async () => {
     setLoading(true);
     try {
@@ -77,7 +163,9 @@ export default function HistoryPage() {
       if (model.trim()) qs.set("model", model.trim());
       if (dateFrom) qs.set("dateFrom", new Date(dateFrom).toISOString());
 
-      const res = await fetch(`/api/jobs?${qs.toString()}`, { cache: "no-store" });
+      const res = await fetch(`/api/jobs?${qs.toString()}`, {
+        cache: "no-store",
+      });
       if (res.ok) {
         const d = await res.json();
         setJobs(d.items ?? []);
@@ -115,6 +203,339 @@ export default function HistoryPage() {
     };
   }, [jobs, loadJobs]);
 
+  const loadKlingCloudHistory = useCallback(
+    async (deep = false) => {
+      if (deep) {
+        setKlingDeepScanning(true);
+      } else {
+        setKlingLoading(true);
+      }
+      setKlingError(null);
+      try {
+        const res = await fetch(
+          `/api/kling/history?deep=${deep ? "1" : "0"}`,
+          { cache: "no-store" }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg =
+            data.error ||
+            (locale === "vi"
+              ? "Không thể tải lịch sử trực tiếp từ Kling API."
+              : "Failed to load history from Kling API.");
+          setKlingError(msg);
+          pushToast({ kind: "error", title: msg });
+          return;
+        }
+        setKlingTasks(data.items ?? []);
+        setKlingSummary(data.summary ?? null);
+        setKlingLoadedOnce(true);
+        setKlingPage(1);
+        if (deep) {
+          pushToast({
+            kind: "success",
+            title:
+              locale === "vi"
+                ? `Đã quét toàn bộ lịch sử Kling (${data.summary?.totalTasks ?? 0} tác vụ: ${data.summary?.totalVideos ?? 0} video, ${data.summary?.totalImages ?? 0} ảnh)`
+                : `Deep scan complete (${data.summary?.totalTasks ?? 0} tasks)`,
+          });
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Failed to query Kling Cloud API";
+        setKlingError(msg);
+      } finally {
+        setKlingLoading(false);
+        setKlingDeepScanning(false);
+      }
+    },
+    [locale, pushToast]
+  );
+
+  useEffect(() => {
+    if (
+      user &&
+      activeTab === "kling_cloud" &&
+      !klingLoadedOnce &&
+      !klingLoading
+    ) {
+      void loadKlingCloudHistory(false);
+    }
+  }, [user, activeTab, klingLoadedOnce, klingLoading, loadKlingCloudHistory]);
+
+  const availableKlingSources = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of klingTasks) {
+      if (!map.has(item.source)) {
+        const baseLabel = item.sourceLabel.split(" · ")[0] ?? item.sourceLabel;
+        map.set(item.source, baseLabel);
+      }
+    }
+    return Array.from(map.entries());
+  }, [klingTasks]);
+
+  const filteredKlingTasks = useMemo(() => {
+    const q = klingSearch.trim().toLowerCase();
+    return klingTasks.filter((task) => {
+      if (klingKindFilter === "video") {
+        const hasVideo =
+          task.mediaKind === "video" ||
+          task.mediaKind === "mixed" ||
+          task.outputs.some((o) => o.type === "video");
+        if (!hasVideo) return false;
+      } else if (klingKindFilter === "image") {
+        const hasImage =
+          task.mediaKind === "image" ||
+          task.mediaKind === "mixed" ||
+          task.outputs.some((o) => o.type === "image");
+        if (!hasImage) return false;
+      }
+
+      if (klingStatusFilter !== "all") {
+        if (klingStatusFilter === "processing") {
+          if (task.status !== "processing" && task.status !== "queued") {
+            return false;
+          }
+        } else if (task.status !== klingStatusFilter) {
+          return false;
+        }
+      }
+
+      if (klingSourceFilter !== "all" && task.source !== klingSourceFilter) {
+        return false;
+      }
+
+      if (q) {
+        const haystack = [
+          task.taskId,
+          task.externalTaskId,
+          task.sourceLabel,
+          task.modelName,
+          task.effectScene,
+          task.prompt,
+          task.statusMessage,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [
+    klingTasks,
+    klingKindFilter,
+    klingStatusFilter,
+    klingSourceFilter,
+    klingSearch,
+  ]);
+
+  const totalKlingPages = Math.max(
+    1,
+    Math.ceil(filteredKlingTasks.length / KLING_PAGE_SIZE)
+  );
+  const pagedKlingTasks = useMemo(() => {
+    const safePage = Math.min(klingPage, totalKlingPages);
+    const start = (safePage - 1) * KLING_PAGE_SIZE;
+    return filteredKlingTasks.slice(start, start + KLING_PAGE_SIZE);
+  }, [filteredKlingTasks, klingPage, totalKlingPages]);
+
+  async function importKlingOutputToStudio(
+    task: KlingCloudTaskDTO,
+    out: KlingCloudOutputDTO,
+    targetKind?:
+      | "generated_video"
+      | "generated_image"
+      | "face"
+      | "outfit"
+      | "model",
+    silent = false
+  ): Promise<{ assetId: string; signedUrl: string } | null> {
+    const key = `${task.taskId}:${out.index}:${targetKind ?? "default"}`;
+    if (
+      out.savedAssetId &&
+      out.savedSignedUrl &&
+      (!targetKind ||
+        targetKind === "generated_video" ||
+        targetKind === "generated_image")
+    ) {
+      return { assetId: out.savedAssetId, signedUrl: out.savedSignedUrl };
+    }
+
+    setImportingKeys((prev) => ({ ...prev, [key]: true }));
+    try {
+      const res = await fetch("/api/kling/history/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          taskId: task.taskId,
+          outputId: out.id,
+          outputIndex: out.index,
+          mediaType: out.type,
+          url: out.url,
+          targetKind,
+          durationSeconds: out.durationSeconds ?? task.durationSeconds,
+          modelName: task.modelName ?? task.sourceLabel,
+          prompt: task.prompt,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (!silent) {
+          pushToast({
+            kind: "error",
+            title:
+              data.error ||
+              (locale === "vi"
+                ? "Không thể lưu file từ Kling về Studio."
+                : "Failed to archive Kling file to Studio."),
+          });
+        }
+        return null;
+      }
+
+      const savedAssetId = data.asset?.id as string | undefined;
+      const savedSignedUrl = data.signedUrl as string | undefined;
+      if (!savedAssetId || !savedSignedUrl) return null;
+
+      setKlingTasks((prev) =>
+        prev.map((tItem) => {
+          if (tItem.taskId !== task.taskId) return tItem;
+          return {
+            ...tItem,
+            outputs: tItem.outputs.map((oItem) =>
+              oItem.index === out.index
+                ? {
+                    ...oItem,
+                    savedAssetId,
+                    savedSignedUrl,
+                    downloadUrl: savedSignedUrl.includes("/api/media/")
+                      ? `${savedSignedUrl}${savedSignedUrl.includes("?") ? "&" : "?"}download=1`
+                      : savedSignedUrl,
+                  }
+                : oItem
+            ),
+          };
+        })
+      );
+
+      if (!silent) {
+        pushToast({
+          kind: "success",
+          title:
+            locale === "vi"
+              ? "Đã lưu vĩnh viễn vào kho lưu trữ Studio!"
+              : "Archived permanently to Studio storage!",
+        });
+      }
+      return { assetId: savedAssetId, signedUrl: savedSignedUrl };
+    } finally {
+      setImportingKeys((prev) => ({ ...prev, [key]: false }));
+    }
+  }
+
+  async function handleBatchArchivePage() {
+    const pending: Array<{ task: KlingCloudTaskDTO; out: KlingCloudOutputDTO }> =
+      [];
+    for (const task of pagedKlingTasks) {
+      for (const out of task.outputs) {
+        if (!out.savedAssetId) {
+          pending.push({ task, out });
+        }
+      }
+    }
+    if (pending.length === 0) {
+      pushToast({
+        kind: "info",
+        title:
+          locale === "vi"
+            ? "Tất cả ảnh/video trên trang này đã được lưu trong Studio."
+            : "All items on this page are already saved in Studio.",
+      });
+      return;
+    }
+
+    setBatchArchiving(true);
+    let okCount = 0;
+    try {
+      for (const entry of pending) {
+        const saved = await importKlingOutputToStudio(
+          entry.task,
+          entry.out,
+          undefined,
+          true
+        );
+        if (saved) okCount += 1;
+      }
+      pushToast({
+        kind: okCount > 0 ? "success" : "error",
+        title:
+          locale === "vi"
+            ? `Đã lưu vĩnh viễn ${okCount}/${pending.length} file về Studio`
+            : `Archived ${okCount}/${pending.length} files to Studio`,
+      });
+    } finally {
+      setBatchArchiving(false);
+    }
+  }
+
+  async function handleUseKlingImageAs(
+    task: KlingCloudTaskDTO,
+    out: KlingCloudOutputDTO,
+    role: "face" | "outfit" | "video_frame"
+  ) {
+    const targetKind =
+      role === "face"
+        ? "face"
+        : role === "outfit"
+          ? "outfit"
+          : "generated_image";
+    const imported = await importKlingOutputToStudio(task, out, targetKind);
+    if (!imported) return;
+
+    if (role === "face") {
+      const clearConflictingAtlasModel =
+        draft.modelRef?.ref.startsWith("atlas:model:");
+      updateDraft({
+        faceRef: {
+          ref: `asset:${imported.assetId}`,
+          label: `Kling Face ${task.taskId.slice(-6)}`,
+          thumbUrl: imported.signedUrl,
+          fullInputUrl: imported.signedUrl,
+        },
+        identityLock: true,
+        ...(clearConflictingAtlasModel ? { modelRef: undefined } : {}),
+      });
+      router.push("/studio/image");
+      return;
+    }
+
+    if (role === "outfit") {
+      updateDraft({
+        outfitRefs: [
+          {
+            ref: `asset:${imported.assetId}`,
+            label: `Kling Outfit ${task.taskId.slice(-6)}`,
+            thumbUrl: imported.signedUrl,
+            fullInputUrl: imported.signedUrl,
+          },
+        ],
+        outfitLock: true,
+      });
+      router.push("/studio/image");
+      return;
+    }
+
+    updateDraft({
+      videoFirstFrameAssetId: imported.assetId,
+      videoFirstFrameUrl: imported.signedUrl,
+    });
+    router.push("/studio/video");
+  }
+
   async function handleBulkDelete() {
     if (selectedIds.length === 0) return;
     const res = await fetch("/api/jobs/bulk-delete", {
@@ -127,7 +548,10 @@ export default function HistoryPage() {
       await loadJobs();
       pushToast({
         kind: "success",
-        title: locale === "vi" ? "Đã xóa các tác vụ đã chọn" : "Selected jobs deleted",
+        title:
+          locale === "vi"
+            ? "Đã xóa các tác vụ đã chọn"
+            : "Selected jobs deleted",
       });
     }
   }
@@ -161,11 +585,11 @@ export default function HistoryPage() {
             <h1 className="text-2xl font-bold">{t.nav.history}</h1>
             <p className="mt-1 text-sm text-[var(--text-secondary)]">
               {locale === "vi"
-                ? "Quản lý toàn bộ tác vụ Gemini & Kling, độ phân giải thực tế, chi phí và kết quả."
-                : "Inspect all Gemini & Kling jobs, real output resolutions, costs, and media."}
+                ? "Quản lý toàn bộ tác vụ Studio (Gemini & Kling) và đồng bộ toàn bộ ảnh/video đã tạo từ tài khoản Kling API từ trước tới nay."
+                : "Inspect all Studio jobs and sync all historical images & videos ever generated on your Kling API account."}
             </p>
           </div>
-          {selectedIds.length > 0 && (
+          {activeTab === "studio" && selectedIds.length > 0 && (
             <button
               type="button"
               onClick={handleBulkDelete}
@@ -179,274 +603,913 @@ export default function HistoryPage() {
           )}
         </div>
 
-        {/* Filters */}
-        <div className="studio-card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-          <select
-            value={jobType}
-            onChange={(e) => {
-              setJobType(e.target.value);
-              setPage(1);
-            }}
-            className="studio-input px-3 py-2 text-xs"
+        {/* Mode Switcher Tabs */}
+        <div className="flex flex-wrap gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab("studio")}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition ${
+              activeTab === "studio"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            }`}
           >
-            <option value="">{locale === "vi" ? "Tất cả loại tác vụ" : "All job types"}</option>
-            <option value="image">Image (Gemini)</option>
-            <option value="image_series">Image Series</option>
-            <option value="video_i2v">Video I2V (Kling)</option>
-            <option value="video_t2v">Video T2V (Kling)</option>
-          </select>
+            <Database className="h-4 w-4" />
+            {locale === "vi"
+              ? `Lịch sử tác vụ Studio (${total})`
+              : `Studio Job History (${total})`}
+          </button>
 
-          <select
-            value={status}
-            onChange={(e) => {
-              setStatus(e.target.value);
-              setPage(1);
-            }}
-            className="studio-input px-3 py-2 text-xs"
+          <button
+            type="button"
+            onClick={() => setActiveTab("kling_cloud")}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition ${
+              activeTab === "kling_cloud"
+                ? "bg-gradient-to-r from-indigo-600 to-fuchsia-600 text-white shadow-sm"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            }`}
           >
-            <option value="">{locale === "vi" ? "Tất cả trạng thái" : "All statuses"}</option>
-            {Object.keys(t.jobs.statuses).map((st) => (
-              <option key={st} value={st}>
-                {st}
-              </option>
-            ))}
-          </select>
-
-          <input
-            value={model}
-            onChange={(e) => {
-              setModel(e.target.value);
-              setPage(1);
-            }}
-            placeholder={locale === "vi" ? "Lọc theo model..." : "Filter by model..."}
-            className="studio-input px-3 py-2 text-xs"
-          />
-
-          <input
-            type="date"
-            value={dateFrom}
-            onChange={(e) => {
-              setDateFrom(e.target.value);
-              setPage(1);
-            }}
-            className="studio-input px-3 py-2 text-xs"
-          />
+            <CloudDownload className="h-4 w-4" />
+            {locale === "vi"
+              ? "Toàn bộ Ảnh & Video từ Kling API (Từ trước tới nay)"
+              : "All-Time Kling API Cloud Images & Videos"}
+            {klingSummary && (
+              <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold">
+                {klingSummary.totalVideos + klingSummary.totalImages}
+              </span>
+            )}
+          </button>
         </div>
 
-        {loading ? (
-          <div className="space-y-3">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="studio-card h-28 animate-pulse" />
-            ))}
-          </div>
-        ) : jobs.length === 0 ? (
-          <div className="studio-card p-10 text-center text-xs text-[var(--text-secondary)]">
-            {t.common.noResults}
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {jobs.map((job) => {
-              const checked = selectedIds.includes(job.id);
-              return (
-                <div key={job.id} className="studio-card space-y-3 p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="flex items-start gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) =>
-                          setSelectedIds((prev) =>
-                            e.target.checked
-                              ? [...prev, job.id]
-                              : prev.filter((x) => x !== job.id)
-                          )
-                        }
-                        className="mt-1"
-                      />
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-bold">{job.jobType}</span>
-                          <span className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono">
-                            {job.model}
-                          </span>
-                          <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-semibold text-indigo-300">
-                            {job.status}
-                          </span>
-                        </div>
-                        <p className="mt-1 line-clamp-2 text-xs text-[var(--text-secondary)]">
-                          {job.promptText}
-                        </p>
-                      </div>
-                    </div>
+        {activeTab === "studio" ? (
+          <>
+            {/* Studio Jobs Filters */}
+            <div className="studio-card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+              <select
+                value={jobType}
+                onChange={(e) => {
+                  setJobType(e.target.value);
+                  setPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="">
+                  {locale === "vi" ? "Tất cả loại tác vụ" : "All job types"}
+                </option>
+                <option value="image">Image (Gemini)</option>
+                <option value="image_series">Image Series</option>
+                <option value="video_i2v">Video I2V (Kling)</option>
+                <option value="video_t2v">Video T2V (Kling)</option>
+              </select>
 
-                    <div className="flex flex-wrap gap-1.5 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => handleRetry(job.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 hover:bg-[var(--bg-elevated)]"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                        {locale === "vi" ? "Tạo lại" : "Retry"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSingle(job.id)}
-                        className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-rose-400 hover:bg-rose-500/15"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
+              <select
+                value={status}
+                onChange={(e) => {
+                  setStatus(e.target.value);
+                  setPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="">
+                  {locale === "vi" ? "Tất cả trạng thái" : "All statuses"}
+                </option>
+                {Object.keys(t.jobs.statuses).map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
 
-                  <div className="flex flex-wrap gap-4 text-[11px] text-[var(--text-secondary)]">
-                    <span>Ratio: {job.aspectRatio}</span>
-                    <span>Req: {job.requestedResolution}</span>
-                    <span>Actual: {job.actualResolution || "N/A"}</span>
-                    <span>
-                      Cost:{" "}
-                      {job.actualCostUsd !== null
-                        ? `$${job.actualCostUsd.toFixed(3)}`
-                        : job.estimatedCostUsd !== null
-                          ? `~$${job.estimatedCostUsd.toFixed(3)}`
-                          : "N/A"}
-                    </span>
-                    <span>{new Date(job.createdAt).toLocaleString()}</span>
-                  </div>
+              <input
+                value={model}
+                onChange={(e) => {
+                  setModel(e.target.value);
+                  setPage(1);
+                }}
+                placeholder={
+                  locale === "vi" ? "Lọc theo model..." : "Filter by model..."
+                }
+                className="studio-input px-3 py-2 text-xs"
+              />
 
-                  {job.errorMessage && (
-                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-200">
-                      {job.errorMessage}
-                    </div>
-                  )}
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              />
+            </div>
 
-                  {(job.jobType === "video_i2v" || job.jobType === "video_t2v") &&
-                  job.items.some((i) => i.signedUrl) ? (
-                    <StoryreelPlayer
-                      items={job.items.map((it) => ({
-                        id: it.id,
-                        itemIndex: it.itemIndex,
-                        status: it.status,
-                        signedUrl: it.signedUrl,
-                        errorMessage: it.errorMessage,
-                        durationSeconds: it.durationSeconds,
-                        label: job.options?.itemPlans?.[it.itemIndex]?.label,
-                      }))}
-                      mergedVideos={job.mergedVideos}
-                      locale={locale}
-                      downloadLabel={t.common.download}
-                    />
-                  ) : (
-                    job.items.some((i) => i.signedUrl) && (
-                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                        {job.items
-                          .filter((i) => i.signedUrl)
-                          .map((item) => (
-                            <div
-                              key={item.id}
-                              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px]"
-                            >
-                              {item.mimeType?.startsWith("video/") ? (
-                                <video
-                                  src={item.signedUrl!}
-                                  controls
-                                  className="aspect-video w-full rounded-lg bg-black"
-                                />
-                              ) : (
-                                <img
-                                  src={item.signedUrl!}
-                                  alt="Output"
-                                  className="aspect-[3/4] w-full rounded-lg object-cover"
-                                />
-                              )}
-                              <div className="mt-1.5 flex flex-wrap gap-1">
-                                <a
-                                  href={`${item.signedUrl!}&download=1`}
-                                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
-                                >
-                                  <Download className="h-3 w-3" />
-                                </a>
-                                {item.outputAssetId &&
-                                  !item.mimeType?.startsWith("video/") && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          updateDraft({
-                                            faceRef: {
-                                              ref: `asset:${item.outputAssetId!}`,
-                                              label: `Generated ${job.model}`,
-                                              thumbUrl: item.signedUrl,
-                                            },
-                                          });
-                                          router.push("/studio/image");
-                                        }}
-                                        title={
-                                          locale === "vi"
-                                            ? "Dùng làm reference mới"
-                                            : "Use as new ref"
-                                        }
-                                        className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
-                                      >
-                                        <ImageIcon className="h-3 w-3" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          updateDraft({
-                                            videoFirstFrameAssetId: item.outputAssetId!,
-                                            videoFirstFrameUrl: item.signedUrl,
-                                            videoAspectRatio: job.aspectRatio,
-                                          });
-                                          router.push("/studio/video");
-                                        }}
-                                        title={
-                                          locale === "vi"
-                                            ? "Tạo video từ ảnh"
-                                            : "Create video from image"
-                                        }
-                                        className="inline-flex items-center gap-1 rounded bg-indigo-600 px-1.5 py-0.5 text-white"
-                                      >
-                                        <Video className="h-3 w-3" />
-                                      </button>
-                                    </>
-                                  )}
-                              </div>
+            {loading ? (
+              <div className="space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="studio-card h-28 animate-pulse" />
+                ))}
+              </div>
+            ) : jobs.length === 0 ? (
+              <div className="studio-card p-10 text-center text-xs text-[var(--text-secondary)]">
+                {t.common.noResults}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {jobs.map((job) => {
+                  const checked = selectedIds.includes(job.id);
+                  return (
+                    <div key={job.id} className="studio-card space-y-3 p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              setSelectedIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, job.id]
+                                  : prev.filter((x) => x !== job.id)
+                              )
+                            }
+                            className="mt-1"
+                          />
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-bold">{job.jobType}</span>
+                              <span className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono">
+                                {job.model}
+                              </span>
+                              <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-semibold text-indigo-300">
+                                {job.status}
+                              </span>
                             </div>
-                          ))}
+                            <p className="mt-1 line-clamp-2 text-xs text-[var(--text-secondary)]">
+                              {job.promptText}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => handleRetry(job.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 hover:bg-[var(--bg-elevated)]"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            {locale === "vi" ? "Tạo lại" : "Retry"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSingle(job.id)}
+                            className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-rose-400 hover:bg-rose-500/15"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    )
+
+                      <div className="flex flex-wrap gap-4 text-[11px] text-[var(--text-secondary)]">
+                        <span>Ratio: {job.aspectRatio}</span>
+                        <span>Req: {job.requestedResolution}</span>
+                        <span>Actual: {job.actualResolution || "N/A"}</span>
+                        <span>
+                          Cost:{" "}
+                          {job.actualCostUsd !== null
+                            ? `$${job.actualCostUsd.toFixed(3)}`
+                            : job.estimatedCostUsd !== null
+                              ? `~$${job.estimatedCostUsd.toFixed(3)}`
+                              : "N/A"}
+                        </span>
+                        <span>{new Date(job.createdAt).toLocaleString()}</span>
+                      </div>
+
+                      {job.errorMessage && (
+                        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-200">
+                          {job.errorMessage}
+                        </div>
+                      )}
+
+                      {(job.jobType === "video_i2v" ||
+                        job.jobType === "video_t2v") &&
+                      job.items.some((i) => i.signedUrl) ? (
+                        <StoryreelPlayer
+                          items={job.items.map((it) => ({
+                            id: it.id,
+                            itemIndex: it.itemIndex,
+                            status: it.status,
+                            signedUrl: it.signedUrl,
+                            errorMessage: it.errorMessage,
+                            durationSeconds: it.durationSeconds,
+                            label:
+                              job.options?.itemPlans?.[it.itemIndex]?.label,
+                          }))}
+                          mergedVideos={job.mergedVideos}
+                          locale={locale}
+                          downloadLabel={t.common.download}
+                        />
+                      ) : (
+                        job.items.some((i) => i.signedUrl) && (
+                          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                            {job.items
+                              .filter((i) => i.signedUrl)
+                              .map((item) => (
+                                <div
+                                  key={item.id}
+                                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px]"
+                                >
+                                  {item.mimeType?.startsWith("video/") ? (
+                                    <video
+                                      src={item.signedUrl!}
+                                      controls
+                                      className="aspect-video w-full rounded-lg bg-black"
+                                    />
+                                  ) : (
+                                    <img
+                                      src={item.signedUrl!}
+                                      alt="Output"
+                                      className="aspect-[3/4] w-full rounded-lg object-cover"
+                                    />
+                                  )}
+                                  <div className="mt-1.5 flex flex-wrap gap-1">
+                                    <a
+                                      href={`${item.signedUrl!}&download=1`}
+                                      className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
+                                    >
+                                      <Download className="h-3 w-3" />
+                                    </a>
+                                    {item.outputAssetId &&
+                                      !item.mimeType?.startsWith("video/") && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const clearAtlasModel =
+                                                draft.modelRef?.ref.startsWith(
+                                                  "atlas:model:"
+                                                );
+                                              updateDraft({
+                                                faceRef: {
+                                                  ref: `asset:${item.outputAssetId!}`,
+                                                  label: `Generated ${job.model}`,
+                                                  thumbUrl: item.signedUrl,
+                                                  fullInputUrl: item.signedUrl,
+                                                },
+                                                identityLock: true,
+                                                ...(clearAtlasModel
+                                                  ? { modelRef: undefined }
+                                                  : {}),
+                                              });
+                                              router.push("/studio/image");
+                                            }}
+                                            title={
+                                              locale === "vi"
+                                                ? "Dùng làm Khuôn mặt 1:1"
+                                                : "Use as 1:1 Face ref"
+                                            }
+                                            className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
+                                          >
+                                            <ImageIcon className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              updateDraft({
+                                                outfitRefs: [
+                                                  {
+                                                    ref: `asset:${item.outputAssetId!}`,
+                                                    label: `Outfit ${job.model}`,
+                                                    thumbUrl: item.signedUrl,
+                                                    fullInputUrl: item.signedUrl,
+                                                  },
+                                                ],
+                                                outfitLock: true,
+                                              });
+                                              router.push("/studio/image");
+                                            }}
+                                            title={
+                                              locale === "vi"
+                                                ? "Dùng làm Trang phục 1:1"
+                                                : "Use as 1:1 Outfit ref"
+                                            }
+                                            className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
+                                          >
+                                            <Shirt className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              updateDraft({
+                                                videoFirstFrameAssetId:
+                                                  item.outputAssetId!,
+                                                videoFirstFrameUrl:
+                                                  item.signedUrl,
+                                                videoAspectRatio:
+                                                  job.aspectRatio,
+                                              });
+                                              router.push("/studio/video");
+                                            }}
+                                            title={
+                                              locale === "vi"
+                                                ? "Tạo video từ ảnh"
+                                                : "Create video from image"
+                                            }
+                                            className="inline-flex items-center gap-1 rounded bg-indigo-600 px-1.5 py-0.5 text-white"
+                                          >
+                                            <Video className="h-3 w-3" />
+                                          </button>
+                                        </>
+                                      )}
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        )
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[var(--text-secondary)]">
+                {total} total · {page}/{totalPages}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  {t.common.prev}
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
+                >
+                  {t.common.next}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          /* ================= KLING API ALL-TIME CLOUD HISTORY TAB ================= */
+          <div className="space-y-5">
+            {/* Top Banner & Deep Scan Actions */}
+            <div className="studio-card space-y-4 border border-indigo-500/25 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-bold">
+                    <Sparkles className="h-4 w-4 text-indigo-400" />
+                    {locale === "vi"
+                      ? "Kho dữ liệu trực tiếp từ Kling Open Platform API (Toàn thời gian)"
+                      : "Direct Kling Open Platform API Media Archive (All-Time)"}
+                  </div>
+                  <p className="max-w-3xl text-xs text-[var(--text-secondary)]">
+                    {locale === "vi"
+                      ? "Tự động gộp và khử trùng lặp toàn bộ Video & Ảnh từ mọi endpoint Kling (Kling 4.0/4.5/3.0 Unified, Image-to-Video, Text-to-Video, 228 Video Effects, Omni Video, Image Generation, Multi-Image, Kolors Virtual Try-On). Lưu ý: CDN gốc của Kling lưu file 30 ngày — hãy bấm “Lưu vĩnh viễn về Studio” để giữ bản gốc không giới hạn thời gian."
+                      : "Aggregates and deduplicates all videos & images across all Kling endpoints (Kling 4.0/3.0 Unified, I2V, T2V, 228 Effects, Omni, Image Gen, Multi-Image, Virtual Try-On). Kling CDN links expire after 30 days — archive items to Studio storage for permanent retention."}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={klingLoading || klingDeepScanning}
+                    onClick={() => void loadKlingCloudHistory(false)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold hover:border-indigo-500/40 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${klingLoading ? "animate-spin" : ""}`}
+                    />
+                    {locale === "vi" ? "Làm mới nhanh" : "Quick Refresh"}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={klingLoading || klingDeepScanning}
+                    onClick={() => void loadKlingCloudHistory(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-fuchsia-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
+                  >
+                    {klingDeepScanning ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <History className="h-3.5 w-3.5" />
+                    )}
+                    {locale === "vi"
+                      ? "Quét toàn bộ lịch sử sâu (All-Time)"
+                      : "All-Time Deep Scan"}
+                  </button>
+
+                  {pagedKlingTasks.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={batchArchiving}
+                      onClick={() => void handleBatchArchivePage()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                    >
+                      {batchArchiving ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Archive className="h-3.5 w-3.5" />
+                      )}
+                      {locale === "vi"
+                        ? "Lưu tất cả trang này về Studio"
+                        : "Archive This Page to Studio"}
+                    </button>
                   )}
                 </div>
-              );
-            })}
+              </div>
+
+              {/* Summary Metrics */}
+              {klingSummary && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {locale === "vi" ? "Tổng tác vụ Kling" : "Total Kling Tasks"}
+                    </div>
+                    <div className="mt-1 text-xl font-bold">
+                      {klingSummary.totalTasks}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      {klingSummary.deepScan
+                        ? locale === "vi"
+                          ? "Chế độ quét sâu toàn thời gian"
+                          : "All-time deep scan"
+                        : locale === "vi"
+                          ? `${klingSummary.sourcesWithData.length} nhóm endpoint có dữ liệu`
+                          : `${klingSummary.sourcesWithData.length} active endpoints`}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {locale === "vi" ? "Tổng Video đã tạo" : "Total Videos"}
+                    </div>
+                    <div className="mt-1 text-xl font-bold text-indigo-400">
+                      {klingSummary.totalVideos}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      I2V · T2V · Omni · 228 Effects
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {locale === "vi" ? "Tổng Ảnh đã tạo" : "Total Images"}
+                    </div>
+                    <div className="mt-1 text-xl font-bold text-fuchsia-400">
+                      {klingSummary.totalImages}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      Kling Image · Multi-Ref · Try-On
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {locale === "vi"
+                        ? "Hoàn tất / Đang chạy / Lỗi"
+                        : "Done / Active / Failed"}
+                    </div>
+                    <div className="mt-1 text-xl font-bold text-emerald-400">
+                      {klingSummary.completedTasks}
+                      <span className="mx-1 text-sm text-[var(--text-secondary)]">
+                        /
+                      </span>
+                      <span className="text-base text-amber-400">
+                        {klingSummary.processingTasks}
+                      </span>
+                      <span className="mx-1 text-sm text-[var(--text-secondary)]">
+                        /
+                      </span>
+                      <span className="text-base text-rose-400">
+                        {klingSummary.failedTasks}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      {locale === "vi"
+                        ? `Đã kiểm tra ${klingSummary.sourcesQueried} trang API`
+                        : `${klingSummary.sourcesQueried} API pages queried`}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Kling Filters */}
+            <div className="studio-card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+              <select
+                value={klingKindFilter}
+                onChange={(e) => {
+                  setKlingKindFilter(
+                    e.target.value as "all" | "video" | "image"
+                  );
+                  setKlingPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="all">
+                  {locale === "vi"
+                    ? "Tất cả Ảnh & Video"
+                    : "All Videos & Images"}
+                </option>
+                <option value="video">
+                  {locale === "vi" ? "Chỉ Video" : "Videos Only"}
+                </option>
+                <option value="image">
+                  {locale === "vi" ? "Chỉ Ảnh" : "Images Only"}
+                </option>
+              </select>
+
+              <select
+                value={klingStatusFilter}
+                onChange={(e) => {
+                  setKlingStatusFilter(e.target.value);
+                  setKlingPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="all">
+                  {locale === "vi" ? "Tất cả trạng thái" : "All statuses"}
+                </option>
+                <option value="completed">
+                  {locale === "vi" ? "Hoàn tất (Completed)" : "Completed"}
+                </option>
+                <option value="processing">
+                  {locale === "vi"
+                    ? "Đang xử lý / Hàng đợi"
+                    : "Processing / Queued"}
+                </option>
+                <option value="failed">
+                  {locale === "vi" ? "Thất bại (Failed)" : "Failed"}
+                </option>
+              </select>
+
+              <select
+                value={klingSourceFilter}
+                onChange={(e) => {
+                  setKlingSourceFilter(e.target.value);
+                  setKlingPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="all">
+                  {locale === "vi"
+                    ? "Tất cả nguồn / chế độ Kling"
+                    : "All Kling endpoints"}
+                </option>
+                {availableKlingSources.map(([src, label]) => (
+                  <option key={src} value={src}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <input
+                  value={klingSearch}
+                  onChange={(e) => {
+                    setKlingSearch(e.target.value);
+                    setKlingPage(1);
+                  }}
+                  placeholder={
+                    locale === "vi"
+                      ? "Tìm Task ID, prompt, model, hiệu ứng..."
+                      : "Search Task ID, prompt, model, effect..."
+                  }
+                  className="studio-input w-full pl-8 pr-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            {klingError && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200">
+                {klingError}
+              </div>
+            )}
+
+            {klingLoading || (klingDeepScanning && klingTasks.length === 0) ? (
+              <div className="space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="studio-card h-44 animate-pulse" />
+                ))}
+              </div>
+            ) : pagedKlingTasks.length === 0 ? (
+              <div className="studio-card space-y-2 p-10 text-center text-xs text-[var(--text-secondary)]">
+                <p>
+                  {locale === "vi"
+                    ? "Không tìm thấy ảnh hoặc video Kling nào khớp bộ lọc hiện tại."
+                    : "No Kling images or videos matched the current filter."}
+                </p>
+                {!klingSummary?.deepScan && (
+                  <button
+                    type="button"
+                    onClick={() => void loadKlingCloudHistory(true)}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    {locale === "vi"
+                      ? "Thử Quét toàn bộ lịch sử sâu (All-Time)"
+                      : "Try All-Time Deep Scan"}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {pagedKlingTasks.map((task) => {
+                  const statusColor =
+                    task.status === "completed"
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : task.status === "failed"
+                        ? "bg-rose-500/15 text-rose-300"
+                        : "bg-amber-500/15 text-amber-300";
+
+                  return (
+                    <div key={task.taskId} className="studio-card space-y-3 p-4">
+                      {/* Task Header */}
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                task.mediaKind === "image"
+                                  ? "bg-fuchsia-500/20 text-fuchsia-300"
+                                  : "bg-indigo-500/20 text-indigo-300"
+                              }`}
+                            >
+                              {task.mediaKind}
+                            </span>
+
+                            <span className="font-semibold">
+                              {task.sourceLabel}
+                            </span>
+
+                            {task.modelName && (
+                              <span className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px]">
+                                {task.modelName}
+                              </span>
+                            )}
+
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusColor}`}
+                            >
+                              {task.status}
+                            </span>
+
+                            {typeof task.durationSeconds === "number" &&
+                              task.durationSeconds > 0 && (
+                                <span className="rounded bg-indigo-500/10 px-2 py-0.5 font-mono text-[11px] text-indigo-300">
+                                  {task.durationSeconds}s
+                                </span>
+                              )}
+
+                            {task.studioJobId && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                <CheckCircle2 className="h-3 w-3" />
+                                {locale === "vi"
+                                  ? "Tạo từ Studio"
+                                  : "Created in Studio"}
+                              </span>
+                            )}
+                          </div>
+
+                          {task.prompt && (
+                            <p className="line-clamp-2 text-xs text-[var(--text-secondary)]">
+                              {task.prompt}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(task.taskId);
+                              pushToast({
+                                kind: "info",
+                                title:
+                                  locale === "vi"
+                                    ? `Đã copy Task ID: ${task.taskId}`
+                                    : `Copied Task ID: ${task.taskId}`,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 font-mono hover:bg-[var(--bg-elevated)]"
+                            title="Copy Kling Task ID"
+                          >
+                            <Copy className="h-3 w-3" />
+                            #{task.taskId.slice(-10)}
+                          </button>
+
+                          {task.createdAtMs > 0 && (
+                            <span>
+                              {new Date(task.createdAt).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {task.status === "failed" && task.statusMessage && (
+                        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-200">
+                          {task.statusMessage}
+                        </div>
+                      )}
+
+                      {/* Outputs Media Grid */}
+                      {task.outputs.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-xs text-[var(--text-secondary)]">
+                          {task.status === "completed"
+                            ? locale === "vi"
+                              ? "Tác vụ đã quá 30 ngày lưu trữ trên CDN Kling hoặc không còn URL tải xuống."
+                              : "Media URL expired after Kling's 30-day CDN retention window."
+                            : locale === "vi"
+                              ? "Tác vụ đang xử lý hoặc không tạo ra file đầu ra."
+                              : "Task is still processing or produced no media output."}
+                        </div>
+                      ) : (
+                        <div
+                          className={`grid gap-3 ${
+                            task.outputs.length === 1
+                              ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+                              : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+                          }`}
+                        >
+                          {task.outputs.map((out) => {
+                            const mediaSrc = out.savedSignedUrl || out.proxyUrl;
+                            const defaultImportKey = `${task.taskId}:${out.index}:default`;
+                            const isImporting = Boolean(
+                              importingKeys[defaultImportKey]
+                            );
+
+                            return (
+                              <div
+                                key={`${task.taskId}-${out.id}-${out.index}`}
+                                className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs"
+                              >
+                                <div>
+                                  {out.type === "video" ? (
+                                    <video
+                                      src={mediaSrc}
+                                      controls
+                                      playsInline
+                                      preload="metadata"
+                                      className="aspect-video w-full rounded-lg bg-black object-contain"
+                                    />
+                                  ) : (
+                                    <img
+                                      src={mediaSrc}
+                                      alt={`Kling ${task.taskId}`}
+                                      loading="lazy"
+                                      className="aspect-[3/4] max-h-80 w-full rounded-lg bg-black/30 object-contain"
+                                    />
+                                  )}
+                                </div>
+
+                                <div className="mt-2.5 space-y-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <a
+                                      href={out.downloadUrl}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-surface)]"
+                                    >
+                                      <Download className="h-3 w-3" />
+                                      {locale === "vi" ? "Tải về" : "Download"}
+                                    </a>
+
+                                    {out.savedAssetId ? (
+                                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                                        <CheckCircle2 className="h-3 w-3" />
+                                        {locale === "vi"
+                                          ? "Đã lưu Studio"
+                                          : "Saved in Studio"}
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={isImporting}
+                                        onClick={() =>
+                                          void importKlingOutputToStudio(
+                                            task,
+                                            out
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                                      >
+                                        {isImporting ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <Archive className="h-3 w-3" />
+                                        )}
+                                        {locale === "vi"
+                                          ? "Lưu vĩnh viễn về Studio"
+                                          : "Save to Studio"}
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {out.type === "image" && (
+                                    <div className="flex flex-wrap gap-1 pt-1 border-t border-[var(--border-subtle)]">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleUseKlingImageAs(
+                                            task,
+                                            out,
+                                            "face"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[10px] hover:bg-[var(--bg-surface)]"
+                                      >
+                                        <UserCheck className="h-3 w-3 text-indigo-400" />
+                                        {locale === "vi"
+                                          ? "Khuôn mặt 1:1"
+                                          : "1:1 Face"}
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleUseKlingImageAs(
+                                            task,
+                                            out,
+                                            "outfit"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[10px] hover:bg-[var(--bg-surface)]"
+                                      >
+                                        <Shirt className="h-3 w-3 text-fuchsia-400" />
+                                        {locale === "vi"
+                                          ? "Trang phục 1:1"
+                                          : "1:1 Outfit"}
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleUseKlingImageAs(
+                                            task,
+                                            out,
+                                            "video_frame"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md bg-indigo-600/20 px-2 py-1 text-[10px] font-semibold text-indigo-300 hover:bg-indigo-600/30"
+                                      >
+                                        <Video className="h-3 w-3" />
+                                        {locale === "vi"
+                                          ? "Tạo Video"
+                                          : "Make Video"}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Kling Cloud Pagination */}
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[var(--text-secondary)]">
+                {filteredKlingTasks.length}{" "}
+                {locale === "vi" ? "tác vụ Kling" : "Kling tasks"} ·{" "}
+                {Math.min(klingPage, totalKlingPages)}/{totalKlingPages}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={klingPage <= 1}
+                  onClick={() => setKlingPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  {t.common.prev}
+                </button>
+                <button
+                  type="button"
+                  disabled={klingPage >= totalKlingPages}
+                  onClick={() =>
+                    setKlingPage((p) => Math.min(totalKlingPages, p + 1))
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
+                >
+                  {t.common.next}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
           </div>
         )}
-
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-[var(--text-secondary)]">
-            {total} total · {page}/{totalPages}
-          </span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              {t.common.prev}
-            </button>
-            <button
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
-            >
-              {t.common.next}
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
       </div>
     </StudioShell>
   );

@@ -1,16 +1,34 @@
-const DEFAULT_ALLOWED_MEDIA_SUFFIXES = [
+export const KLING_MEDIA_HOST_SUFFIXES = [
   "klingai.com",
+  "kling.ai",
+  "inkwai.com",
   "kwai.net",
   "kwaicdn.com",
   "kwimgs.com",
   "yximgs.com",
   "ksyun.com",
+] as const;
+
+const DEFAULT_ALLOWED_MEDIA_SUFFIXES = [
+  ...KLING_MEDIA_HOST_SUFFIXES,
   "ai-portrait-gallery.pages.dev",
   "raw.githubusercontent.com",
   "hruiccc.github.io",
   "public.blob.vercel-storage.com",
   "r2.cloudflarestorage.com",
 ];
+
+export function isAllowedKlingCdnUrl(rawUrl: string): boolean {
+  try {
+    const parsed = validateSafeOutboundUrl(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    return KLING_MEDIA_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    );
+  } catch {
+    return false;
+  }
+}
 
 function isPrivateOrReservedIpv4(host: string): boolean {
   const parts = host.split(".");

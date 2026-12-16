@@ -23,6 +23,189 @@ export interface KlingAuthCredentials {
   apiKey?: string;
 }
 
+export type KlingCloudHistorySource =
+  | "modern_unified"
+  | "v1_image2video"
+  | "v1_text2video"
+  | "v1_effects"
+  | "v1_omni_video"
+  | "v1_multi_elements"
+  | "v1_lip_sync"
+  | "v1_extend"
+  | "v1_images"
+  | "v1_multi_image"
+  | "v1_omni_image"
+  | "v1_try_on";
+
+export interface KlingCloudMediaOutput {
+  id: string;
+  type: "video" | "image";
+  url: string;
+  watermarkUrl?: string;
+  durationSeconds?: number;
+  index: number;
+}
+
+export interface KlingCloudHistoryTask {
+  taskId: string;
+  externalTaskId?: string;
+  source: KlingCloudHistorySource;
+  sourceLabel: string;
+  sourcesMatched: KlingCloudHistorySource[];
+  mediaKind: "video" | "image" | "mixed";
+  status: NormalizedProviderVideoStatus;
+  rawStatus: string;
+  statusMessage?: string;
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt?: string;
+  durationSeconds?: number;
+  prompt?: string;
+  modelName?: string;
+  effectScene?: string;
+  outputs: KlingCloudMediaOutput[];
+}
+
+export interface KlingCloudHistoryOptions {
+  deep?: boolean;
+  maxPagesPerEndpoint?: number;
+  maxModernWindows?: number;
+}
+
+export interface KlingCloudHistoryResult {
+  items: KlingCloudHistoryTask[];
+  summary: {
+    totalTasks: number;
+    totalVideos: number;
+    totalImages: number;
+    completedTasks: number;
+    processingTasks: number;
+    failedTasks: number;
+    sourcesQueried: number;
+    sourcesWithData: string[];
+    deepScan: boolean;
+  };
+}
+
+const V1_HISTORY_ENDPOINTS: Array<{
+  source: KlingCloudHistorySource;
+  label: string;
+  path: string;
+  defaultKind: "video" | "image";
+}> = [
+  {
+    source: "v1_image2video",
+    label: "Image-to-Video",
+    path: "/v1/videos/image2video",
+    defaultKind: "video",
+  },
+  {
+    source: "v1_text2video",
+    label: "Text-to-Video",
+    path: "/v1/videos/text2video",
+    defaultKind: "video",
+  },
+  {
+    source: "v1_effects",
+    label: "Video Effects (228 mẫu)",
+    path: "/v1/videos/effects",
+    defaultKind: "video",
+  },
+  {
+    source: "v1_omni_video",
+    label: "Omni Video",
+    path: "/v1/videos/omni-video",
+    defaultKind: "video",
+  },
+  {
+    source: "v1_multi_elements",
+    label: "Multi-Elements Video",
+    path: "/v1/videos/multi-elements",
+    defaultKind: "video",
+  },
+  {
+    source: "v1_lip_sync",
+    label: "Lip-Sync Video",
+    path: "/v1/videos/lip-sync",
+    defaultKind: "video",
+  },
+  {
+    source: "v1_extend",
+    label: "Video Extend",
+    path: "/v1/videos/video-extend",
+    defaultKind: "video",
+  },
+  {
+    source: "v1_images",
+    label: "Image Generation",
+    path: "/v1/images/generations",
+    defaultKind: "image",
+  },
+  {
+    source: "v1_multi_image",
+    label: "Multi-Image Reference",
+    path: "/v1/images/multi-image2image",
+    defaultKind: "image",
+  },
+  {
+    source: "v1_omni_image",
+    label: "Omni Image",
+    path: "/v1/images/omni-image",
+    defaultKind: "image",
+  },
+  {
+    source: "v1_try_on",
+    label: "Virtual Try-On (Kolors)",
+    path: "/v1/images/kolors-virtual-try-on",
+    defaultKind: "image",
+  },
+];
+
+function normalizeKlingTimestamp(raw: unknown): { iso: string; ms: number } {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    const ms = raw < 1e11 ? Math.round(raw * 1000) : Math.round(raw);
+    return { iso: new Date(ms).toISOString(), ms };
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    const trimmed = raw.trim();
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (Number.isFinite(num) && num > 0) {
+        const ms = num < 1e11 ? Math.round(num * 1000) : Math.round(num);
+        return { iso: new Date(ms).toISOString(), ms };
+      }
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return { iso: new Date(parsed).toISOString(), ms: parsed };
+    }
+  }
+  return { iso: new Date(0).toISOString(), ms: 0 };
+}
+
+function inferOutputMediaType(
+  rawType: unknown,
+  url: string,
+  fallback: "video" | "image"
+): "video" | "image" | null {
+  const t = typeof rawType === "string" ? rawType.trim().toLowerCase() : "";
+  if (t === "voice" || t === "audio" || t === "element") {
+    return null;
+  }
+  if (t.includes("video")) return "video";
+  if (t.includes("image") || t.includes("img") || t === "try_on") return "image";
+
+  const cleanPath = url.split("?")[0]?.toLowerCase() ?? "";
+  if (/\.(mp4|webm|mov|m4v)$/.test(cleanPath)) return "video";
+  if (/\.(png|jpe?g|webp|gif|avif)$/.test(cleanPath)) return "image";
+  return fallback;
+}
+
+function stripUrlQuery(rawUrl: string): string {
+  const idx = rawUrl.indexOf("?");
+  return idx === -1 ? rawUrl : rawUrl.slice(0, idx);
+}
+
 const VALID_KLING_CAMERA_PRESETS = new Set([
   "down_back",
   "forward_up",
@@ -918,5 +1101,782 @@ export class KlingVideoProvider implements VideoProvider {
         message: err instanceof Error ? err.message : "Kling connection failed",
       };
     }
+  }
+
+  private parseModernHistoryEntry(
+    entry: Record<string, unknown>
+  ): KlingCloudHistoryTask | null {
+    const rawId = String(entry.id ?? entry.task_id ?? "")
+      .replace(/^(v4:|fx:|v1:)/, "")
+      .trim();
+    if (!rawId) return null;
+
+    const productTypeRaw = String(
+      entry.product_type ?? entry.type ?? ""
+    ).toLowerCase();
+    if (
+      (productTypeRaw === "voice" || productTypeRaw === "element") &&
+      !Array.isArray(entry.outputs)
+    ) {
+      return null;
+    }
+
+    const defaultKind: "video" | "image" =
+      productTypeRaw.includes("image") || productTypeRaw.includes("try_on")
+        ? "image"
+        : "video";
+
+    const outputs: KlingCloudMediaOutput[] = [];
+    const rawOutputs = Array.isArray(entry.outputs)
+      ? (entry.outputs as Array<Record<string, unknown>>)
+      : [];
+
+    rawOutputs.forEach((out, idx) => {
+      const url = typeof out.url === "string" ? out.url.trim() : "";
+      if (!url) return;
+      const mediaType = inferOutputMediaType(out.type, url, defaultKind);
+      if (!mediaType) return;
+      const durNum =
+        out.duration !== undefined && out.duration !== null
+          ? Number(out.duration)
+          : undefined;
+      outputs.push({
+        id:
+          typeof out.id === "string" && out.id.trim()
+            ? out.id.trim()
+            : `${rawId}-${mediaType}-${idx}`,
+        type: mediaType,
+        url,
+        watermarkUrl:
+          typeof out.watermark_url === "string" && out.watermark_url.trim()
+            ? out.watermark_url.trim()
+            : undefined,
+        durationSeconds:
+          durNum !== undefined && Number.isFinite(durNum) && durNum > 0
+            ? durNum
+            : undefined,
+        index: outputs.length,
+      });
+    });
+
+    // Also inspect legacy-style task_result if embedded inside unified payload
+    const taskResult =
+      entry.task_result && typeof entry.task_result === "object"
+        ? (entry.task_result as Record<string, unknown>)
+        : null;
+    if (taskResult && outputs.length === 0) {
+      const vids = Array.isArray(taskResult.videos)
+        ? (taskResult.videos as Array<Record<string, unknown>>)
+        : [];
+      vids.forEach((v, idx) => {
+        const url = typeof v.url === "string" ? v.url.trim() : "";
+        if (!url) return;
+        const durNum = v.duration !== undefined ? Number(v.duration) : undefined;
+        outputs.push({
+          id: typeof v.id === "string" && v.id.trim() ? v.id.trim() : `${rawId}-v-${idx}`,
+          type: "video",
+          url,
+          watermarkUrl:
+            typeof v.watermark_url === "string" ? v.watermark_url : undefined,
+          durationSeconds:
+            durNum !== undefined && Number.isFinite(durNum) && durNum > 0
+              ? durNum
+              : undefined,
+          index: outputs.length,
+        });
+      });
+      const imgs = Array.isArray(taskResult.images)
+        ? (taskResult.images as Array<Record<string, unknown>>)
+        : [];
+      imgs.forEach((im, idx) => {
+        const url = typeof im.url === "string" ? im.url.trim() : "";
+        if (!url) return;
+        outputs.push({
+          id:
+            typeof im.id === "string" && im.id.trim()
+              ? im.id.trim()
+              : `${rawId}-img-${im.index ?? idx}`,
+          type: "image",
+          url,
+          watermarkUrl:
+            typeof im.watermark_url === "string" ? im.watermark_url : undefined,
+          index: outputs.length,
+        });
+      });
+    }
+
+    // Skip pure voice/element entries that yielded zero image/video outputs
+    if (
+      outputs.length === 0 &&
+      (productTypeRaw === "voice" || productTypeRaw === "element")
+    ) {
+      return null;
+    }
+
+    const rawStatus = String(
+      entry.status ?? entry.task_status ?? "processing"
+    ).trim();
+    const status = mapKlingStatus(rawStatus);
+    const created = normalizeKlingTimestamp(
+      entry.create_time ?? entry.created_at
+    );
+    const updated = normalizeKlingTimestamp(
+      entry.update_time ?? entry.updated_at
+    );
+
+    const usage =
+      entry.usage && typeof entry.usage === "object"
+        ? (entry.usage as Record<string, unknown>)
+        : undefined;
+    const usageDur =
+      usage?.output_duration !== undefined
+        ? Number(usage.output_duration)
+        : undefined;
+    const firstVideoDur = outputs.find(
+      (o) => o.type === "video" && o.durationSeconds
+    )?.durationSeconds;
+    const durationSeconds =
+      firstVideoDur ??
+      (usageDur !== undefined && Number.isFinite(usageDur) && usageDur > 0
+        ? usageDur
+        : undefined);
+
+    // Extract prompt if echoed in entry, input, or contents
+    let prompt: string | undefined =
+      typeof entry.prompt === "string" && entry.prompt.trim()
+        ? entry.prompt.trim()
+        : undefined;
+    const inputObj =
+      entry.input && typeof entry.input === "object"
+        ? (entry.input as Record<string, unknown>)
+        : undefined;
+    if (!prompt && typeof inputObj?.prompt === "string" && inputObj.prompt.trim()) {
+      prompt = inputObj.prompt.trim();
+    }
+    const contentsArr = Array.isArray(entry.contents)
+      ? (entry.contents as Array<Record<string, unknown>>)
+      : Array.isArray(inputObj?.contents)
+        ? (inputObj.contents as Array<Record<string, unknown>>)
+        : [];
+    if (!prompt && contentsArr.length > 0) {
+      const promptPart = contentsArr.find(
+        (c) => c.type === "prompt" && typeof c.text === "string"
+      );
+      if (promptPart && typeof promptPart.text === "string") {
+        prompt = promptPart.text.trim();
+      }
+    }
+
+    const modelNameRaw =
+      entry.model ??
+      entry.model_name ??
+      inputObj?.model ??
+      inputObj?.model_name ??
+      entry.product_version;
+    const modelName =
+      typeof modelNameRaw === "string" && modelNameRaw.trim()
+        ? modelNameRaw.trim()
+        : undefined;
+
+    const hasVideo = outputs.some((o) => o.type === "video");
+    const hasImage = outputs.some((o) => o.type === "image");
+    const mediaKind: "video" | "image" | "mixed" =
+      hasVideo && hasImage
+        ? "mixed"
+        : hasImage
+          ? "image"
+          : hasVideo
+            ? "video"
+            : defaultKind;
+
+    const statusMessageRaw = entry.message ?? entry.task_status_msg;
+    const statusMessage =
+      typeof statusMessageRaw === "string" && statusMessageRaw.trim()
+        ? statusMessageRaw.trim()
+        : undefined;
+
+    return {
+      taskId: rawId,
+      externalTaskId:
+        typeof entry.external_task_id === "string" && entry.external_task_id.trim()
+          ? entry.external_task_id.trim()
+          : undefined,
+      source: "modern_unified",
+      sourceLabel:
+        mediaKind === "image"
+          ? "Kling 4.0 / Unified Image"
+          : "Kling 4.0 / Unified Video",
+      sourcesMatched: ["modern_unified"],
+      mediaKind,
+      status,
+      rawStatus,
+      statusMessage,
+      createdAt: created.ms > 0 ? created.iso : new Date().toISOString(),
+      createdAtMs: created.ms,
+      updatedAt: updated.ms > 0 ? updated.iso : undefined,
+      durationSeconds,
+      prompt,
+      modelName,
+      outputs,
+    };
+  }
+
+  private parseLegacyV1HistoryEntry(
+    entry: Record<string, unknown>,
+    ep: {
+      source: KlingCloudHistorySource;
+      label: string;
+      defaultKind: "video" | "image";
+    }
+  ): KlingCloudHistoryTask | null {
+    const rawId = String(entry.task_id ?? entry.id ?? "")
+      .replace(/^(v4:|fx:|v1:)/, "")
+      .trim();
+    if (!rawId) return null;
+
+    const taskInfo =
+      entry.task_info && typeof entry.task_info === "object"
+        ? (entry.task_info as Record<string, unknown>)
+        : {};
+    const taskResult =
+      entry.task_result && typeof entry.task_result === "object"
+        ? (entry.task_result as Record<string, unknown>)
+        : {};
+
+    const outputs: KlingCloudMediaOutput[] = [];
+    const videos = Array.isArray(taskResult.videos)
+      ? (taskResult.videos as Array<Record<string, unknown>>)
+      : [];
+    videos.forEach((v, idx) => {
+      const url = typeof v.url === "string" ? v.url.trim() : "";
+      if (!url) return;
+      const durNum =
+        v.duration !== undefined && v.duration !== null
+          ? Number(v.duration)
+          : undefined;
+      outputs.push({
+        id:
+          typeof v.id === "string" && v.id.trim()
+            ? v.id.trim()
+            : `${rawId}-video-${idx}`,
+        type: "video",
+        url,
+        watermarkUrl:
+          typeof v.watermark_url === "string" && v.watermark_url.trim()
+            ? v.watermark_url.trim()
+            : undefined,
+        durationSeconds:
+          durNum !== undefined && Number.isFinite(durNum) && durNum > 0
+            ? durNum
+            : undefined,
+        index: outputs.length,
+      });
+    });
+
+    const images = Array.isArray(taskResult.images)
+      ? (taskResult.images as Array<Record<string, unknown>>)
+      : [];
+    images.forEach((im, idx) => {
+      const url = typeof im.url === "string" ? im.url.trim() : "";
+      if (!url) return;
+      outputs.push({
+        id:
+          typeof im.id === "string" && im.id.trim()
+            ? im.id.trim()
+            : `${rawId}-image-${im.index ?? idx}`,
+        type: "image",
+        url,
+        watermarkUrl:
+          typeof im.watermark_url === "string" && im.watermark_url.trim()
+            ? im.watermark_url.trim()
+            : undefined,
+        index: outputs.length,
+      });
+    });
+
+    if (outputs.length === 0 && Array.isArray(entry.outputs)) {
+      (entry.outputs as Array<Record<string, unknown>>).forEach((out, idx) => {
+        const url = typeof out.url === "string" ? out.url.trim() : "";
+        if (!url) return;
+        const mediaType = inferOutputMediaType(out.type, url, ep.defaultKind);
+        if (!mediaType) return;
+        const durNum = out.duration !== undefined ? Number(out.duration) : undefined;
+        outputs.push({
+          id:
+            typeof out.id === "string" && out.id.trim()
+              ? out.id.trim()
+              : `${rawId}-${mediaType}-${idx}`,
+          type: mediaType,
+          url,
+          watermarkUrl:
+            typeof out.watermark_url === "string" ? out.watermark_url : undefined,
+          durationSeconds:
+            durNum !== undefined && Number.isFinite(durNum) && durNum > 0
+              ? durNum
+              : undefined,
+          index: outputs.length,
+        });
+      });
+    }
+
+    const rawStatus = String(
+      entry.task_status ?? entry.status ?? "processing"
+    ).trim();
+    const status = mapKlingStatus(rawStatus);
+    const created = normalizeKlingTimestamp(
+      entry.created_at ?? entry.create_time
+    );
+    const updated = normalizeKlingTimestamp(
+      entry.updated_at ?? entry.update_time
+    );
+
+    const effectSceneRaw =
+      entry.effect_scene ??
+      taskInfo.effect_scene ??
+      taskInfo.scene ??
+      entry.scene;
+    const effectScene =
+      typeof effectSceneRaw === "string" && effectSceneRaw.trim()
+        ? effectSceneRaw.trim()
+        : undefined;
+    const effectTemplate = effectScene
+      ? getKlingEffectTemplate(effectScene)
+      : undefined;
+
+    const promptRaw = entry.prompt ?? taskInfo.prompt;
+    const prompt =
+      typeof promptRaw === "string" && promptRaw.trim()
+        ? promptRaw.trim()
+        : undefined;
+
+    const modelRaw =
+      entry.model_name ?? entry.model ?? taskInfo.model_name ?? taskInfo.model;
+    const modelName =
+      typeof modelRaw === "string" && modelRaw.trim()
+        ? modelRaw.trim()
+        : undefined;
+
+    const externalIdRaw = entry.external_task_id ?? taskInfo.external_task_id;
+    const externalTaskId =
+      typeof externalIdRaw === "string" && externalIdRaw.trim()
+        ? externalIdRaw.trim()
+        : undefined;
+
+    const firstVideoDur = outputs.find(
+      (o) => o.type === "video" && o.durationSeconds
+    )?.durationSeconds;
+    const infoDurRaw = entry.duration ?? taskInfo.duration;
+    const infoDur =
+      infoDurRaw !== undefined ? Number(infoDurRaw) : undefined;
+    const durationSeconds =
+      firstVideoDur ??
+      (infoDur !== undefined && Number.isFinite(infoDur) && infoDur > 0
+        ? infoDur
+        : undefined);
+
+    const hasVideo = outputs.some((o) => o.type === "video");
+    const hasImage = outputs.some((o) => o.type === "image");
+    const mediaKind: "video" | "image" | "mixed" =
+      hasVideo && hasImage
+        ? "mixed"
+        : hasImage
+          ? "image"
+          : hasVideo
+            ? "video"
+            : ep.defaultKind;
+
+    const statusMsgRaw = entry.task_status_msg ?? entry.message;
+    const statusMessage =
+      typeof statusMsgRaw === "string" && statusMsgRaw.trim()
+        ? statusMsgRaw.trim()
+        : undefined;
+
+    return {
+      taskId: rawId,
+      externalTaskId,
+      source: ep.source,
+      sourceLabel: effectTemplate
+        ? `${ep.label} · ${effectTemplate.title}`
+        : ep.label,
+      sourcesMatched: [ep.source],
+      mediaKind,
+      status,
+      rawStatus,
+      statusMessage,
+      createdAt: created.ms > 0 ? created.iso : new Date().toISOString(),
+      createdAtMs: created.ms,
+      updatedAt: updated.ms > 0 ? updated.iso : undefined,
+      durationSeconds,
+      prompt,
+      modelName,
+      effectScene,
+      outputs,
+    };
+  }
+
+  /**
+   * Fetches all historical video and image tasks directly from the Kling Open Platform API,
+   * combining Modern Unified Task List (`POST /tasks` with cursor + 29-day sliding windows)
+   * and all `/v1/videos/*` + `/v1/images/*` all-time paginated task lists, deduplicating by task ID.
+   */
+  async listAccountMediaHistory(
+    options: KlingCloudHistoryOptions = {}
+  ): Promise<KlingCloudHistoryResult> {
+    if (!this.isConfigured()) {
+      throw new Error(
+        "KLING_API_KEY is not configured in server environment."
+      );
+    }
+
+    const deep = Boolean(options.deep);
+    const maxPagesPerEndpoint = Math.max(
+      1,
+      Math.min(25, options.maxPagesPerEndpoint ?? (deep ? 15 : 3))
+    );
+    const maxModernWindows = Math.max(
+      1,
+      Math.min(24, options.maxModernWindows ?? (deep ? 12 : 3))
+    );
+    const token = await this.resolveAuthToken();
+
+    const collected: KlingCloudHistoryTask[] = [];
+    const sourcesWithData = new Set<string>();
+    const authErrors: string[] = [];
+    let sourcesQueried = 0;
+    let anyEndpointSucceeded = false;
+
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    };
+
+    const isAuthFailure = (status: number, code?: unknown): boolean =>
+      status === 401 ||
+      status === 403 ||
+      (typeof code === "number" && code >= 1000 && code <= 1004);
+
+    // 1. Modern Unified Task List (POST /tasks) — available for modern API_KEY accounts
+    const fetchModernUnifiedHistory = async () => {
+      if (this.isLegacyAkSkCredential()) return;
+
+      const DAY_MS = 86_400_000;
+      const WINDOW_MS = 29 * DAY_MS;
+      const nowMs = Date.now();
+      let consecutiveEmptyHistoricalWindows = 0;
+
+      for (let w = 0; w < maxModernWindows; w += 1) {
+        const maxCursorPages = w === 0 ? (deep ? 8 : 3) : deep ? 4 : 1;
+        let cursor: string | undefined;
+        let windowCount = 0;
+        let stopOlderWindows = false;
+
+        for (let p = 0; p < maxCursorPages; p += 1) {
+          sourcesQueried += 1;
+          const body: Record<string, unknown> = {
+            limit: 200,
+          };
+          if (w > 0) {
+            const endTime = nowMs - w * WINDOW_MS;
+            const startTime = endTime - WINDOW_MS;
+            body.start_time = startTime;
+            body.end_time = endTime;
+          }
+          if (cursor) {
+            body.cursor = cursor;
+          }
+
+          try {
+            const res = await this.fetchImpl(`${this.baseUrl}/tasks`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(body),
+              signal: AbortSignal.timeout(10_000),
+            });
+            const json = (await res.json().catch(() => ({}))) as Record<
+              string,
+              unknown
+            >;
+            if (isAuthFailure(res.status, json.code)) {
+              authErrors.push(
+                `Kling API rejected KLING_API_KEY (${res.status}, code=${String(
+                  json.code ?? "n/a"
+                )}): ${String(json.message ?? "Unauthorized")}`
+              );
+              stopOlderWindows = true;
+              break;
+            }
+            if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
+              // Historical window beyond Kling's retention for POST /tasks -> stop sliding windows
+              stopOlderWindows = true;
+              break;
+            }
+
+            anyEndpointSucceeded = true;
+            const dataObj =
+              json.data && typeof json.data === "object"
+                ? (json.data as Record<string, unknown>)
+                : {};
+            const rawList = Array.isArray(json.data)
+              ? (json.data as Array<Record<string, unknown>>)
+              : Array.isArray(dataObj.result)
+                ? (dataObj.result as Array<Record<string, unknown>>)
+                : Array.isArray(dataObj.list)
+                  ? (dataObj.list as Array<Record<string, unknown>>)
+                  : [];
+
+            for (const item of rawList) {
+              if (!item || typeof item !== "object") continue;
+              const parsed = this.parseModernHistoryEntry(item);
+              if (parsed) {
+                collected.push(parsed);
+                sourcesWithData.add("modern_unified");
+                windowCount += 1;
+              }
+            }
+
+            const hasMore = Boolean(dataObj.has_more);
+            const nextCursor =
+              typeof dataObj.next_cursor === "string" &&
+              dataObj.next_cursor.trim()
+                ? dataObj.next_cursor.trim()
+                : undefined;
+
+            if (!hasMore || !nextCursor || rawList.length === 0) {
+              break;
+            }
+            cursor = nextCursor;
+          } catch (err) {
+            logEvent("warn", "kling.history.modern_window_error", {
+              windowIndex: w,
+              message: err instanceof Error ? err.message : "unknown",
+            });
+            stopOlderWindows = true;
+            break;
+          }
+        }
+
+        if (stopOlderWindows) break;
+        if (w > 0) {
+          if (windowCount === 0) {
+            consecutiveEmptyHistoricalWindows += 1;
+            if (!deep || consecutiveEmptyHistoricalWindows >= 2) {
+              break;
+            }
+          } else {
+            consecutiveEmptyHistoricalWindows = 0;
+          }
+        }
+      }
+    };
+
+    // 2. All /v1/* Paginated Task Lists (no 30-day date cap — walks all-time history via pageNum)
+    const fetchLegacyEndpointHistory = async (
+      ep: (typeof V1_HISTORY_ENDPOINTS)[number]
+    ) => {
+      const pageSize = 100;
+      for (let page = 1; page <= maxPagesPerEndpoint; page += 1) {
+        sourcesQueried += 1;
+        try {
+          const res = await this.fetchImpl(
+            `${this.baseUrl}${ep.path}?pageNum=${page}&pageSize=${pageSize}`,
+            {
+              method: "GET",
+              headers,
+              signal: AbortSignal.timeout(10_000),
+            }
+          );
+          const json = (await res.json().catch(() => ({}))) as Record<
+            string,
+            unknown
+          >;
+          if (isAuthFailure(res.status, json.code)) {
+            authErrors.push(
+              `Kling API rejected KLING_API_KEY (${res.status}, code=${String(
+                json.code ?? "n/a"
+              )}): ${String(json.message ?? "Unauthorized")}`
+            );
+            break;
+          }
+          if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
+            break;
+          }
+
+          anyEndpointSucceeded = true;
+          const dataObj =
+            json.data && typeof json.data === "object"
+              ? (json.data as Record<string, unknown>)
+              : {};
+          const rawList = Array.isArray(json.data)
+            ? (json.data as Array<Record<string, unknown>>)
+            : Array.isArray(dataObj.list)
+              ? (dataObj.list as Array<Record<string, unknown>>)
+              : Array.isArray(dataObj.result)
+                ? (dataObj.result as Array<Record<string, unknown>>)
+                : Array.isArray(dataObj.tasks)
+                  ? (dataObj.tasks as Array<Record<string, unknown>>)
+                  : [];
+
+          for (const item of rawList) {
+            if (!item || typeof item !== "object") continue;
+            const parsed = this.parseLegacyV1HistoryEntry(item, ep);
+            if (parsed) {
+              collected.push(parsed);
+              sourcesWithData.add(ep.source);
+            }
+          }
+
+          if (rawList.length < pageSize) {
+            break;
+          }
+        } catch {
+          break;
+        }
+      }
+    };
+
+    await Promise.allSettled([
+      fetchModernUnifiedHistory(),
+      ...V1_HISTORY_ENDPOINTS.map((ep) => fetchLegacyEndpointHistory(ep)),
+    ]);
+
+    if (!anyEndpointSucceeded && authErrors.length > 0) {
+      throw new Error(authErrors[0]);
+    }
+
+    // 3. Deduplicate & merge across modern POST /tasks and /v1/* lists by normalized raw taskId
+    const byId = new Map<string, KlingCloudHistoryTask>();
+    for (const item of collected) {
+      const existing = byId.get(item.taskId);
+      if (!existing) {
+        byId.set(item.taskId, {
+          ...item,
+          sourcesMatched: [...item.sourcesMatched],
+          outputs: item.outputs.map((o, idx) => ({ ...o, index: idx })),
+        });
+        continue;
+      }
+
+      // Merge matched sources
+      for (const s of item.sourcesMatched) {
+        if (!existing.sourcesMatched.includes(s)) {
+          existing.sourcesMatched.push(s);
+        }
+      }
+
+      // Prefer specific /v1/* endpoint classification over generic modern_unified
+      if (
+        existing.source === "modern_unified" &&
+        item.source !== "modern_unified"
+      ) {
+        existing.source = item.source;
+        existing.sourceLabel = item.sourceLabel;
+      }
+
+      // Enrich metadata fields
+      if (!existing.prompt && item.prompt) existing.prompt = item.prompt;
+      if (!existing.modelName && item.modelName) {
+        existing.modelName = item.modelName;
+      }
+      if (!existing.effectScene && item.effectScene) {
+        existing.effectScene = item.effectScene;
+        const tpl = getKlingEffectTemplate(item.effectScene);
+        if (tpl && !existing.sourceLabel.includes(tpl.title)) {
+          existing.sourceLabel = `${existing.sourceLabel} · ${tpl.title}`;
+        }
+      }
+      if (!existing.externalTaskId && item.externalTaskId) {
+        existing.externalTaskId = item.externalTaskId;
+      }
+      if (!existing.durationSeconds && item.durationSeconds) {
+        existing.durationSeconds = item.durationSeconds;
+      }
+      if (!existing.statusMessage && item.statusMessage) {
+        existing.statusMessage = item.statusMessage;
+      }
+      if (existing.createdAtMs <= 0 && item.createdAtMs > 0) {
+        existing.createdAtMs = item.createdAtMs;
+        existing.createdAt = item.createdAt;
+      }
+      if (!existing.updatedAt && item.updatedAt) {
+        existing.updatedAt = item.updatedAt;
+      }
+      if (existing.status !== "completed" && item.status === "completed") {
+        existing.status = item.status;
+        existing.rawStatus = item.rawStatus;
+      }
+
+      // Merge unique outputs by output ID or canonical path without query string
+      const seenKeys = new Set<string>();
+      for (const out of existing.outputs) {
+        seenKeys.add(`url:${stripUrlQuery(out.url)}`);
+        if (out.id && !out.id.startsWith(`${existing.taskId}-`)) {
+          seenKeys.add(`id:${out.id}`);
+        }
+      }
+      for (const out of item.outputs) {
+        const urlKey = `url:${stripUrlQuery(out.url)}`;
+        const idKey =
+          out.id && !out.id.startsWith(`${item.taskId}-`)
+            ? `id:${out.id}`
+            : null;
+        if (seenKeys.has(urlKey) || (idKey && seenKeys.has(idKey))) {
+          continue;
+        }
+        seenKeys.add(urlKey);
+        if (idKey) seenKeys.add(idKey);
+        existing.outputs.push({
+          ...out,
+          index: existing.outputs.length,
+        });
+      }
+
+      const hasVideo = existing.outputs.some((o) => o.type === "video");
+      const hasImage = existing.outputs.some((o) => o.type === "image");
+      if (hasVideo && hasImage) {
+        existing.mediaKind = "mixed";
+      } else if (hasImage) {
+        existing.mediaKind = "image";
+      } else if (hasVideo) {
+        existing.mediaKind = "video";
+      }
+    }
+
+    const mergedItems = Array.from(byId.values()).sort((a, b) => {
+      if (b.createdAtMs !== a.createdAtMs) {
+        return b.createdAtMs - a.createdAtMs;
+      }
+      return b.taskId.localeCompare(a.taskId);
+    });
+
+    let totalVideos = 0;
+    let totalImages = 0;
+    let completedTasks = 0;
+    let processingTasks = 0;
+    let failedTasks = 0;
+
+    for (const task of mergedItems) {
+      for (const out of task.outputs) {
+        if (out.type === "video") totalVideos += 1;
+        else if (out.type === "image") totalImages += 1;
+      }
+      if (task.status === "completed") completedTasks += 1;
+      else if (task.status === "failed") failedTasks += 1;
+      else processingTasks += 1;
+    }
+
+    return {
+      items: mergedItems,
+      summary: {
+        totalTasks: mergedItems.length,
+        totalVideos,
+        totalImages,
+        completedTasks,
+        processingTasks,
+        failedTasks,
+        sourcesQueried,
+        sourcesWithData: Array.from(sourcesWithData),
+        deepScan: deep,
+      },
+    };
   }
 }
