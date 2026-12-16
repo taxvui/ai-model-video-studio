@@ -21,7 +21,10 @@ import { useStudio } from "@/components/providers/StudioProvider";
 import { AspectRatioSelector } from "@/components/studio/AspectRatioSelector";
 import { BatchConfirmDialog } from "@/components/studio/BatchConfirmDialog";
 import { SmartCropPadModal } from "@/components/studio/SmartCropPadModal";
-import { StoryreelPlayer } from "@/components/studio/StoryreelPlayer";
+import {
+  StoryreelPlayer,
+  type MergedFullVideoItem,
+} from "@/components/studio/StoryreelPlayer";
 import {
   getKlingEffectTemplate,
   KLING_EFFECT_CATEGORIES,
@@ -74,6 +77,7 @@ interface VideoJobStatus {
     errorMessage: string | null;
     durationSeconds: number | null;
   }>;
+  mergedVideos?: MergedFullVideoItem[];
 }
 
 export default function VideoStudioPage() {
@@ -462,8 +466,7 @@ export default function VideoStudioPage() {
       }
 
       const omniRefsPayload =
-        (mode === "omni" || (cap.supportsOmniRefs && useStudioOmniRefs)) &&
-        useStudioOmniRefs
+        mode === "omni" && useStudioOmniRefs
           ? activeStudioOmniRefs.map((r) => ({
               ref: r.ref,
               roleLabel: r.roleLabel,
@@ -512,12 +515,17 @@ export default function VideoStudioPage() {
       const parsedRes = await readApiJson<{
         job: VideoJobStatus["job"];
         items?: VideoJobStatus["items"];
+        mergedVideos?: MergedFullVideoItem[];
       }>(res, locale);
       if (!parsedRes.ok || !parsedRes.data) {
         throw new Error(parsedRes.errorMessage || "Kling submission rejected");
       }
       const data = parsedRes.data;
-      setActiveJob({ job: data.job, items: data.items ?? [] });
+      setActiveJob({
+        job: data.job,
+        items: data.items ?? [],
+        mergedVideos: data.mergedVideos ?? [],
+      });
       pushToast({
         kind: "success",
         title:
@@ -612,6 +620,7 @@ export default function VideoStudioPage() {
 
           <StoryreelPlayer
             items={storyreelItems}
+            mergedVideos={activeJob.mergedVideos}
             locale={locale}
             downloadLabel={t.common.download}
           />
@@ -903,7 +912,7 @@ export default function VideoStudioPage() {
         )}
 
         {/* Omni Multi-Reference Studio Combiner */}
-        {(mode === "omni" || cap.supportsOmniRefs) && mode !== "effects" && (
+        {mode === "omni" && (
           <div className="studio-card space-y-3 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1223,7 +1232,10 @@ export default function VideoStudioPage() {
                   <button
                     key={d}
                     type="button"
-                    onClick={() => setDurationSeconds(d)}
+                    onClick={() => {
+                      setDurationSeconds(d);
+                      updateDraft({ videoDurationSeconds: d });
+                    }}
                     className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
                       durationSeconds === d
                         ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
@@ -1241,7 +1253,11 @@ export default function VideoStudioPage() {
                   max={60}
                   step={1}
                   value={durationSeconds}
-                  onChange={(e) => setDurationSeconds(Number(e.target.value))}
+                  onChange={(e) => {
+                    const nextDur = Number(e.target.value);
+                    setDurationSeconds(nextDur);
+                    updateDraft({ videoDurationSeconds: nextDur });
+                  }}
                   className="mt-2 w-full accent-indigo-500"
                 />
               )}

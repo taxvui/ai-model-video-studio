@@ -205,6 +205,73 @@ describe("KlingVideoProvider (Modern Path API, 228 Video Effects & Legacy v1)", 
     expect(queried.durationSeconds).toBe(30);
   });
 
+  it("keeps 15s image2video on /image-to-video/kling-4.0 without hijacking to /omni-video and enables multi_shot for 15s kling-v3", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      calls.push({
+        url: target,
+        body: init?.body ? JSON.parse(String(init.body)) : {},
+      });
+      return new Response(
+        JSON.stringify({ code: 0, data: { id: "task-15s", task_id: "legacy-15s", status: "submitted" } }),
+        { status: 200 }
+      );
+    });
+
+    const provider = new KlingVideoProvider(
+      "https://api-singapore.klingai.com",
+      { apiKey: "kling-v4-key" },
+      fetchMock as unknown as typeof fetch
+    );
+
+    await provider.submitVideoTask({
+      model: "kling-4.0",
+      mode: "image2video",
+      prompt: "Editorial commercial walk.",
+      firstFrameUrl: "data:image/jpeg;base64,/9j/FRAME15==",
+      referImageUrls: [{ url: "data:image/jpeg;base64,/9j/UNUSED==", roleLabel: "face" }],
+      aspectRatio: "9:16",
+      resolution: "1080p",
+      durationSeconds: 15,
+    });
+
+    expect(calls[0].url).toBe("https://api-singapore.klingai.com/image-to-video/kling-4.0");
+    expect((calls[0].body.settings as Record<string, unknown>).duration).toBe(15);
+    const promptObj = (calls[0].body.contents as Array<Record<string, unknown>>)[0];
+    expect(String(promptObj.text)).toContain("Generate a 15-second continuous video.");
+
+    // Kling 3.0 >10s (15s) automatically enables multi_shot=true
+    await provider.submitVideoTask({
+      model: "kling-v3",
+      mode: "image2video",
+      prompt: "Product showcase.",
+      firstFrameUrl: "data:image/jpeg;base64,/9j/V3FRAME==",
+      aspectRatio: "9:16",
+      resolution: "1080p",
+      durationSeconds: 15,
+      multiShot: false,
+    });
+    expect(calls[1].url).toBe("https://api-singapore.klingai.com/image-to-video/kling-3.0");
+    expect((calls[1].body.settings as Record<string, unknown>).duration).toBe(15);
+    expect((calls[1].body.settings as Record<string, unknown>).multi_shot).toBe(true);
+
+    // Legacy v1 payload for kling-v3 15s also auto-enables multi_shot=true
+    const legacyPayload = provider.buildSubmitPayload({
+      model: "kling-v3",
+      mode: "image2video",
+      prompt: "Legacy fallback 15s.",
+      firstFrameUrl: "https://cdn.example.com/frame.jpg",
+      aspectRatio: "9:16",
+      resolution: "1080p",
+      durationSeconds: 15,
+      multiShot: false,
+    });
+    expect(legacyPayload.duration).toBe("15");
+    expect(legacyPayload.multi_shot).toBe(true);
+    expect(legacyPayload.shot_type).toBe("intelligence");
+  });
+
   it("submits single-image and dual-image Kling Video Effect Templates via POST /v1/videos/effects", async () => {
     const effectBodies: Array<Record<string, unknown>> = [];
     const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {

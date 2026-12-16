@@ -13,6 +13,10 @@ import {
 } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
+import {
+  StoryreelPlayer,
+  type MergedFullVideoItem,
+} from "@/components/studio/StoryreelPlayer";
 
 interface HistoryJobDTO {
   id: string;
@@ -30,6 +34,10 @@ interface HistoryJobDTO {
   errorMessage: string | null;
   createdAt: string;
   completedAt: string | null;
+  options?: {
+    durationSeconds?: number;
+    itemPlans?: Array<{ label?: string; durationSeconds?: number }>;
+  };
   items: Array<{
     id: string;
     itemIndex: number;
@@ -38,9 +46,11 @@ interface HistoryJobDTO {
     mimeType: string | null;
     actualWidth: number | null;
     actualHeight: number | null;
+    durationSeconds: number | null;
     signedUrl: string | null;
     errorMessage: string | null;
   }>;
+  mergedVideos?: MergedFullVideoItem[];
 }
 
 export default function HistoryPage() {
@@ -309,84 +319,102 @@ export default function HistoryPage() {
                     </div>
                   )}
 
-                  {job.items.some((i) => i.signedUrl) && (
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                      {job.items
-                        .filter((i) => i.signedUrl)
-                        .map((item) => (
-                          <div
-                            key={item.id}
-                            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px]"
-                          >
-                            {item.mimeType?.startsWith("video/") ? (
-                              <video
-                                src={item.signedUrl!}
-                                controls
-                                className="aspect-video w-full rounded-lg bg-black"
-                              />
-                            ) : (
-                              <img
-                                src={item.signedUrl!}
-                                alt="Output"
-                                className="aspect-[3/4] w-full rounded-lg object-cover"
-                              />
-                            )}
-                            <div className="mt-1.5 flex flex-wrap gap-1">
-                              <a
-                                href={`${item.signedUrl!}&download=1`}
-                                className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
-                              >
-                                <Download className="h-3 w-3" />
-                              </a>
-                              {item.outputAssetId &&
-                                !item.mimeType?.startsWith("video/") && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        updateDraft({
-                                          faceRef: {
-                                            ref: `asset:${item.outputAssetId!}`,
-                                            label: `Generated ${job.model}`,
-                                            thumbUrl: item.signedUrl,
-                                          },
-                                        });
-                                        router.push("/studio/image");
-                                      }}
-                                      title={
-                                        locale === "vi"
-                                          ? "Dùng làm reference mới"
-                                          : "Use as new ref"
-                                      }
-                                      className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
-                                    >
-                                      <ImageIcon className="h-3 w-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        updateDraft({
-                                          videoFirstFrameAssetId: item.outputAssetId!,
-                                          videoFirstFrameUrl: item.signedUrl,
-                                          videoAspectRatio: job.aspectRatio,
-                                        });
-                                        router.push("/studio/video");
-                                      }}
-                                      title={
-                                        locale === "vi"
-                                          ? "Tạo video từ ảnh"
-                                          : "Create video from image"
-                                      }
-                                      className="inline-flex items-center gap-1 rounded bg-indigo-600 px-1.5 py-0.5 text-white"
-                                    >
-                                      <Video className="h-3 w-3" />
-                                    </button>
-                                  </>
-                                )}
+                  {(job.jobType === "video_i2v" || job.jobType === "video_t2v") &&
+                  job.items.some((i) => i.signedUrl) ? (
+                    <StoryreelPlayer
+                      items={job.items.map((it) => ({
+                        id: it.id,
+                        itemIndex: it.itemIndex,
+                        status: it.status,
+                        signedUrl: it.signedUrl,
+                        errorMessage: it.errorMessage,
+                        durationSeconds: it.durationSeconds,
+                        label: job.options?.itemPlans?.[it.itemIndex]?.label,
+                      }))}
+                      mergedVideos={job.mergedVideos}
+                      locale={locale}
+                      downloadLabel={t.common.download}
+                    />
+                  ) : (
+                    job.items.some((i) => i.signedUrl) && (
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        {job.items
+                          .filter((i) => i.signedUrl)
+                          .map((item) => (
+                            <div
+                              key={item.id}
+                              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 text-[11px]"
+                            >
+                              {item.mimeType?.startsWith("video/") ? (
+                                <video
+                                  src={item.signedUrl!}
+                                  controls
+                                  className="aspect-video w-full rounded-lg bg-black"
+                                />
+                              ) : (
+                                <img
+                                  src={item.signedUrl!}
+                                  alt="Output"
+                                  className="aspect-[3/4] w-full rounded-lg object-cover"
+                                />
+                              )}
+                              <div className="mt-1.5 flex flex-wrap gap-1">
+                                <a
+                                  href={`${item.signedUrl!}&download=1`}
+                                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
+                                >
+                                  <Download className="h-3 w-3" />
+                                </a>
+                                {item.outputAssetId &&
+                                  !item.mimeType?.startsWith("video/") && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          updateDraft({
+                                            faceRef: {
+                                              ref: `asset:${item.outputAssetId!}`,
+                                              label: `Generated ${job.model}`,
+                                              thumbUrl: item.signedUrl,
+                                            },
+                                          });
+                                          router.push("/studio/image");
+                                        }}
+                                        title={
+                                          locale === "vi"
+                                            ? "Dùng làm reference mới"
+                                            : "Use as new ref"
+                                        }
+                                        className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
+                                      >
+                                        <ImageIcon className="h-3 w-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          updateDraft({
+                                            videoFirstFrameAssetId: item.outputAssetId!,
+                                            videoFirstFrameUrl: item.signedUrl,
+                                            videoAspectRatio: job.aspectRatio,
+                                          });
+                                          router.push("/studio/video");
+                                        }}
+                                        title={
+                                          locale === "vi"
+                                            ? "Tạo video từ ảnh"
+                                            : "Create video from image"
+                                        }
+                                        className="inline-flex items-center gap-1 rounded bg-indigo-600 px-1.5 py-0.5 text-white"
+                                      >
+                                        <Video className="h-3 w-3" />
+                                      </button>
+                                    </>
+                                  )}
+                              </div>
                             </div>
-                          </div>
-                        ))}
-                    </div>
+                          ))}
+                      </div>
+                    )
                   )}
                 </div>
               );

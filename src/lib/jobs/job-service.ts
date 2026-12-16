@@ -24,6 +24,11 @@ import {
   resolveAtlasHighResInput,
 } from "@/lib/media/atlas-urls";
 import { parseImageMetadata, parseVideoMagicBytes } from "@/lib/media/image-metadata";
+import {
+  concatCompatibleMp4Segments,
+  faststartMp4,
+  inspectMp4Buffer,
+} from "@/lib/media/mp4-concat";
 import type { RuntimeContext } from "@/lib/platform/env";
 import { GeminiImageProvider } from "@/lib/providers/image/gemini-image-provider";
 import type { ImageProvider, ImageReferencePayload } from "@/lib/providers/image/types";
@@ -985,6 +990,7 @@ export class JobService {
 
     let callbackUrl: string | undefined;
     if (
+      this.ctx.env.klingEnableWebhook &&
       this.ctx.env.appUrl.startsWith("https://") &&
       !this.ctx.env.appUrl.includes("localhost")
     ) {
@@ -1242,8 +1248,18 @@ export class JobService {
         );
         if (res.status === "completed" && res.videoUrl) {
           await this.db.updateJob(jobId, { status: "downloading", progressPct: 80 });
-          await this.downloadAndStoreVideoItem(job, item, res.videoUrl, res.durationSeconds);
-          completedItems += 1;
+          const freshForStore = await this.db.getJobById(jobId);
+          const outcome = await this.downloadAndStoreVideoItem(
+            freshForStore?.job ?? job,
+            item,
+            res.videoUrl,
+            res.durationSeconds
+          );
+          if (outcome.completed) {
+            completedItems += 1;
+          } else {
+            activeItems += 1;
+          }
         } else if (res.status === "failed") {
           await this.db.updateJobItem(item.id, {
             status: "failed",
@@ -1314,20 +1330,214 @@ export class JobService {
       return;
     }
 
-    const cap = getVideoModelCapability(job.model);
-    const dur = Number(job.options.durationSeconds ?? 5);
+    // Stitch multi-segment variations losslessly into single full-duration MP4 files (15s..60s)
+    const preComplete = await this.db.getJobById(jobId);
+    const currentJob = preComplete?.job ?? job;
+    const currentItems = preComplete?.items ?? items;
+    const mergedVariations = await this.mergeCompletedVariationSegments(
+      currentJob,
+      currentItems
+    );
+
+    const cap = getVideoModelCapability(currentJob.model);
+    const totalRenderedSeconds = currentItems
+      .filter((i) => i.status === "completed")
+      .reduce((sum, i) => sum + (i.durationSeconds ?? 5), 0);
+
     await this.db.updateJob(jobId, {
       status: "completed",
       progressPct: 100,
-      actualResolution: job.requestedResolution,
+      actualResolution: currentJob.requestedResolution,
+      options: {
+        ...currentJob.options,
+        mergeAttempted: true,
+        ...(mergedVariations.length > 0 ? { mergedVariations } : {}),
+      },
       actualCostUsd: estimateVideoJobCostUsd(
         cap.id,
-        job.requestedResolution as VideoResolution,
-        dur,
-        completedItems
+        currentJob.requestedResolution as VideoResolution,
+        Math.max(5, totalRenderedSeconds),
+        1
       ),
       nextPollAt: null,
       completedAt: new Date().toISOString(),
+    });
+  }
+
+  private async mergeCompletedVariationSegments(
+    job: GenerationJobRecord,
+    items: GenerationJobItemRecord[]
+  ): Promise<
+    Array<{
+      variationIndex: number;
+      assetId: string;
+      storageKey: string;
+      durationSeconds: number;
+      width: number | null;
+      height: number | null;
+    }>
+  > {
+    const existing = Array.isArray(job.options.mergedVariations)
+      ? (job.options.mergedVariations as Array<{
+          variationIndex: number;
+          assetId: string;
+          storageKey: string;
+          durationSeconds: number;
+          width: number | null;
+          height: number | null;
+        }>)
+      : [];
+    if (existing.length > 0) return existing;
+
+    const itemPlans = Array.isArray(job.options.itemPlans)
+      ? (job.options.itemPlans as Array<
+          PlannedVideoSegment & { variationIndex?: number }
+        >)
+      : [];
+    if (itemPlans.length <= 1) return [];
+
+    const byVariation = new Map<number, GenerationJobItemRecord[]>();
+    for (const item of items) {
+      if (item.status !== "completed" || !item.outputAssetId) continue;
+      const vIdx = itemPlans[item.itemIndex]?.variationIndex ?? 0;
+      const arr = byVariation.get(vIdx) ?? [];
+      arr.push(item);
+      byVariation.set(vIdx, arr);
+    }
+
+    const mergedResults: Array<{
+      variationIndex: number;
+      assetId: string;
+      storageKey: string;
+      durationSeconds: number;
+      width: number | null;
+      height: number | null;
+    }> = [];
+
+    for (const [variationIndex, varItems] of byVariation.entries()) {
+      const sorted = [...varItems].sort((a, b) => a.itemIndex - b.itemIndex);
+      if (sorted.length < 2) continue;
+
+      try {
+        const segmentBuffers: Uint8Array[] = [];
+        let allLoaded = true;
+        for (const segItem of sorted) {
+          const asset = segItem.outputAssetId
+            ? await this.db.getUserAssetById(segItem.outputAssetId, job.userId)
+            : null;
+          if (!asset || asset.mimeType !== "video/mp4") {
+            allLoaded = false;
+            break;
+          }
+          const obj = await this.storage.getObject(asset.storageKey);
+          if (!obj) {
+            allLoaded = false;
+            break;
+          }
+          segmentBuffers.push(await readStreamToBytes(obj.body));
+        }
+        if (!allLoaded || segmentBuffers.length < 2) continue;
+
+        const mergedBytes = concatCompatibleMp4Segments(segmentBuffers);
+        if (!mergedBytes) {
+          logEvent("info", "job.video_variation_merge_skipped_heterogeneous", {
+            jobId: job.id,
+            variationIndex,
+            segmentCount: segmentBuffers.length,
+          });
+          continue;
+        }
+
+        const mergedInfo = inspectMp4Buffer(mergedBytes);
+        const fallbackSum = sorted.reduce(
+          (sum, it) => sum + (it.durationSeconds ?? 5),
+          0
+        );
+        const mergedDuration =
+          mergedInfo && mergedInfo.durationSeconds > 0
+            ? Math.round(mergedInfo.durationSeconds)
+            : fallbackSum;
+
+        const mergedAssetId = crypto.randomUUID();
+        const mergedStorageKey = `generated/${job.userId}/videos/${job.id}/full-${variationIndex + 1}.mp4`;
+
+        await this.storage.putObject({
+          key: mergedStorageKey,
+          body: mergedBytes,
+          contentType: "video/mp4",
+        });
+
+        await this.db.createUserAsset({
+          id: mergedAssetId,
+          userId: job.userId,
+          assetKind: "generated_video",
+          label: `${job.model} Full Video #${variationIndex + 1} (${mergedDuration}s)`,
+          mimeType: "video/mp4",
+          storageKey: mergedStorageKey,
+          width: mergedInfo?.width ?? null,
+          height: mergedInfo?.height ?? null,
+          sizeBytes: mergedBytes.byteLength,
+          sha256: null,
+          metadata: {
+            jobId: job.id,
+            model: job.model,
+            aspectRatio: job.aspectRatio,
+            resolution: job.requestedResolution,
+            durationSeconds: mergedDuration,
+            exactDurationSeconds: mergedInfo?.durationSeconds ?? mergedDuration,
+            isMergedFullVideo: true,
+            segmentCount: segmentBuffers.length,
+          },
+        });
+
+        mergedResults.push({
+          variationIndex,
+          assetId: mergedAssetId,
+          storageKey: mergedStorageKey,
+          durationSeconds: mergedDuration,
+          width: mergedInfo?.width ?? null,
+          height: mergedInfo?.height ?? null,
+        });
+
+        logEvent("info", "job.video_variation_merged", {
+          jobId: job.id,
+          variationIndex,
+          segmentCount: segmentBuffers.length,
+          mergedDurationSeconds: mergedInfo?.durationSeconds ?? mergedDuration,
+          sizeBytes: mergedBytes.byteLength,
+        });
+      } catch (err) {
+        logEvent("warn", "job.video_variation_merge_error", {
+          jobId: job.id,
+          variationIndex,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return mergedResults;
+  }
+
+  async ensureMergedVariationsOnce(jobId: string, userId: string): Promise<void> {
+    const found = await this.db.getJobById(jobId, userId);
+    if (!found) return;
+    const { job, items } = found;
+    if (
+      (job.jobType !== "video_i2v" && job.jobType !== "video_t2v") ||
+      job.status !== "completed" ||
+      job.options.mergeAttempted === true ||
+      items.length < 2
+    ) {
+      return;
+    }
+
+    const mergedVariations = await this.mergeCompletedVariationSegments(job, items);
+    await this.db.updateJob(jobId, {
+      options: {
+        ...job.options,
+        mergeAttempted: true,
+        ...(mergedVariations.length > 0 ? { mergedVariations } : {}),
+      },
     });
   }
 
@@ -1336,7 +1546,7 @@ export class JobService {
     item: GenerationJobItemRecord,
     videoUrl: string,
     durationSeconds?: number
-  ): Promise<void> {
+  ): Promise<{ completed: boolean }> {
     await this.db.updateJobItem(item.id, {
       status: "downloading",
       providerResultUrl: videoUrl,
@@ -1356,15 +1566,149 @@ export class JobService {
     if (!res.ok) {
       throw new Error(`Failed to download Kling video (${res.status})`);
     }
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    const rawBytes = new Uint8Array(await res.arrayBuffer());
     let mimeType = "video/mp4";
     try {
-      mimeType = parseVideoMagicBytes(bytes).mimeType;
+      mimeType = parseVideoMagicBytes(rawBytes).mimeType;
     } catch {
       // fallback if header variant differs
       const headerCt = res.headers.get("content-type");
       if (headerCt?.includes("webm")) mimeType = "video/webm";
     }
+
+    const segPlan = this.getPlannedSegmentForItem(job, item);
+    let finalBytes = mimeType === "video/mp4" ? faststartMp4(rawBytes) : rawBytes;
+    let mp4Info = mimeType === "video/mp4" ? inspectMp4Buffer(finalBytes) : null;
+
+    const part1Map =
+      job.options.part1ByItemIndex &&
+      typeof job.options.part1ByItemIndex === "object"
+        ? ({ ...(job.options.part1ByItemIndex as Record<string, { storageKey: string; durationSeconds: number }>) })
+        : {};
+    const existingPart1 = part1Map[String(item.itemIndex)];
+
+    // 1. If this item already had a first-pass clip that fell short (e.g. 10s instead of 15s), stitch part1 + part2 into one full MP4!
+    if (existingPart1 && mimeType === "video/mp4") {
+      try {
+        const p1Obj = await this.storage.getObject(existingPart1.storageKey);
+        if (p1Obj) {
+          const p1Bytes = await readStreamToBytes(p1Obj.body);
+          const combined = concatCompatibleMp4Segments([p1Bytes, finalBytes]);
+          if (combined) {
+            finalBytes = combined;
+            mp4Info = inspectMp4Buffer(finalBytes);
+            await this.storage.deleteObject(existingPart1.storageKey).catch(() => undefined);
+            logEvent("info", "job.video_shortfall_stitched", {
+              jobId: job.id,
+              itemIndex: item.itemIndex,
+              stitchedDurationSeconds: mp4Info?.durationSeconds ?? null,
+              sizeBytes: finalBytes.byteLength,
+            });
+          }
+        }
+      } catch (err) {
+        logEvent("warn", "job.video_shortfall_stitch_failed", {
+          jobId: job.id,
+          itemIndex: item.itemIndex,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } else if (
+      // 2. Auto Top-Up Guard: if Kling returned a shorter clip (e.g. 10s when 15s was requested), automatically render & stitch the remaining seconds!
+      !existingPart1 &&
+      segPlan.segmentKind === "model_generation" &&
+      mimeType === "video/mp4" &&
+      mp4Info &&
+      mp4Info.durationSeconds > 0 &&
+      segPlan.durationSeconds - mp4Info.durationSeconds >= 2.8
+    ) {
+      const cap = getVideoModelCapability(job.model);
+      const shortfall = Math.max(
+        cap.minSinglePassDuration,
+        Math.min(
+          cap.maxSinglePassDuration,
+          Math.round(segPlan.durationSeconds - mp4Info.durationSeconds)
+        )
+      );
+      const part1Key = `generated/${job.userId}/videos/${job.id}/part1-${item.itemIndex + 1}.mp4`;
+
+      try {
+        await this.storage.putObject({
+          key: part1Key,
+          body: finalBytes,
+          contentType: "video/mp4",
+        });
+
+        const ctxMedia = await this.prepareKlingSubmissionContext(job);
+        const contPrompt = `${job.promptText.trim()} [Seamless Continuation Finale (${shortfall}s): continue fluidly with identical character identity, outfit, lighting, and camera momentum to complete the full ${segPlan.durationSeconds}-second commercial sequence.]`;
+
+        const followUp = await this.videoProvider.submitVideoTask({
+          model: job.model,
+          mode: segPlan.mode,
+          prompt: contPrompt,
+          negativePrompt: job.negativePrompt || undefined,
+          firstFrameUrl: ctxMedia.firstFrameUrl,
+          lastFrameUrl: ctxMedia.lastFrameUrl,
+          referImageUrls: ctxMedia.referImageUrls,
+          aspectRatio: job.aspectRatio as VideoAspectRatio,
+          resolution: job.requestedResolution as VideoResolution,
+          dynamicRange: job.options.dynamicRange === "hdr" ? "hdr" : "sdr",
+          durationSeconds: shortfall,
+          nativeAudio: Boolean(job.options.nativeAudio),
+          multiShot: Boolean(job.options.multiShot),
+          cameraControl: job.options.cameraControl
+            ? String(job.options.cameraControl)
+            : undefined,
+          qualityMode: job.options.qualityMode === "std" ? "std" : "pro",
+          cfgScale:
+            typeof job.options.cfgScale === "number"
+              ? job.options.cfgScale
+              : undefined,
+          callbackUrl: ctxMedia.callbackUrl,
+        });
+
+        part1Map[String(item.itemIndex)] = {
+          storageKey: part1Key,
+          durationSeconds: mp4Info.durationSeconds,
+        };
+
+        await this.db.updateJob(job.id, {
+          status: "processing",
+          providerTaskIds: [...job.providerTaskIds, followUp.taskId],
+          options: {
+            ...job.options,
+            part1ByItemIndex: part1Map,
+          },
+        });
+
+        await this.db.updateJobItem(item.id, {
+          providerTaskId: followUp.taskId,
+          status: "processing",
+        });
+
+        logEvent("warn", "job.video_shortfall_auto_topup", {
+          jobId: job.id,
+          itemIndex: item.itemIndex,
+          requestedSeconds: segPlan.durationSeconds,
+          firstPassActualSeconds: mp4Info.durationSeconds,
+          topUpSeconds: shortfall,
+          followUpTaskId: followUp.taskId,
+        });
+
+        return { completed: false };
+      } catch (err) {
+        logEvent("warn", "job.video_shortfall_topup_submit_failed", {
+          jobId: job.id,
+          itemIndex: item.itemIndex,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    const measuredSeconds =
+      mp4Info && mp4Info.durationSeconds > 0
+        ? Math.round(mp4Info.durationSeconds)
+        : durationSeconds ?? item.durationSeconds ?? 5;
 
     const ext = mimeType === "video/webm" ? "webm" : "mp4";
     const assetId = crypto.randomUUID();
@@ -1372,7 +1716,7 @@ export class JobService {
 
     await this.storage.putObject({
       key: storageKey,
-      body: bytes,
+      body: finalBytes,
       contentType: mimeType,
     });
 
@@ -1380,19 +1724,20 @@ export class JobService {
       id: assetId,
       userId: job.userId,
       assetKind: "generated_video",
-      label: `${job.model} Video #${item.itemIndex + 1}`,
+      label: `${job.model} Video #${item.itemIndex + 1} (${measuredSeconds}s)`,
       mimeType,
       storageKey,
-      width: null,
-      height: null,
-      sizeBytes: bytes.byteLength,
+      width: mp4Info?.width ?? null,
+      height: mp4Info?.height ?? null,
+      sizeBytes: finalBytes.byteLength,
       sha256: null,
       metadata: {
         jobId: job.id,
         model: job.model,
         aspectRatio: job.aspectRatio,
         resolution: job.requestedResolution,
-        durationSeconds: durationSeconds ?? item.durationSeconds ?? 5,
+        durationSeconds: measuredSeconds,
+        exactDurationSeconds: mp4Info?.durationSeconds ?? measuredSeconds,
       },
     });
 
@@ -1400,9 +1745,24 @@ export class JobService {
       status: "completed",
       outputAssetId: assetId,
       mimeType,
-      durationSeconds: durationSeconds ?? item.durationSeconds ?? 5,
+      actualWidth: mp4Info?.width ?? null,
+      actualHeight: mp4Info?.height ?? null,
+      durationSeconds: measuredSeconds,
       providerResultUrl: videoUrl,
     });
+
+    logEvent("info", "job.video_item_stored", {
+      jobId: job.id,
+      itemIndex: item.itemIndex,
+      requestedSeconds: segPlan.durationSeconds,
+      actualMp4Seconds: mp4Info?.durationSeconds ?? null,
+      providerReportedSeconds: durationSeconds ?? null,
+      width: mp4Info?.width ?? null,
+      height: mp4Info?.height ?? null,
+      sizeBytes: finalBytes.byteLength,
+    });
+
+    return { completed: true };
   }
 
   async handleKlingWebhook(payload: unknown): Promise<{ handled: boolean; jobId?: string }> {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { JobStatus, JobType } from "@/lib/db/types";
+import { JobService } from "@/lib/jobs/job-service";
 
 const ListJobsQuerySchema = z.object({
   jobType: z.enum(["image", "image_series", "video_i2v", "video_t2v"]).optional(),
@@ -27,7 +28,7 @@ const ListJobsQuerySchema = z.object({
 export async function GET(req: Request) {
   const authRes = await withAuth(req);
   if (!authRes.ok) return authRes.response;
-  const { db, storage, user } = authRes.value;
+  const { ctx, db, storage, user } = authRes.value;
 
   const url = new URL(req.url);
   const parsed = ListJobsQuerySchema.safeParse({
@@ -55,9 +56,25 @@ export async function GET(req: Request) {
     pageSize: parsed.data.pageSize,
   });
 
+  let lazyMergeBudget = 2;
   const enriched = await Promise.all(
     pageResult.items.map(async (job) => {
-      const full = await db.getJobById(job.id, user.id);
+      let full = await db.getJobById(job.id, user.id);
+      if (
+        full &&
+        lazyMergeBudget > 0 &&
+        (full.job.jobType === "video_i2v" || full.job.jobType === "video_t2v") &&
+        full.job.status === "completed" &&
+        full.items.length >= 2 &&
+        full.job.options?.mergeAttempted !== true
+      ) {
+        lazyMergeBudget -= 1;
+        const svc = new JobService(ctx, db, storage);
+        await svc.ensureMergedVariationsOnce(job.id, user.id);
+        full = await db.getJobById(job.id, user.id);
+      }
+
+      const activeJob = full?.job ?? job;
       const items = await Promise.all(
         (full?.items ?? []).map(async (item) => {
           let signedUrl: string | null = null;
@@ -70,7 +87,29 @@ export async function GET(req: Request) {
           return { ...item, signedUrl };
         })
       );
-      return { ...job, items };
+
+      const rawMerged = Array.isArray(activeJob.options?.mergedVariations)
+        ? (activeJob.options.mergedVariations as Array<{
+            variationIndex: number;
+            assetId: string;
+            storageKey: string;
+            durationSeconds: number;
+            width: number | null;
+            height: number | null;
+          }>)
+        : [];
+      const mergedVideos = await Promise.all(
+        rawMerged.map(async (mv) => ({
+          variationIndex: mv.variationIndex,
+          assetId: mv.assetId,
+          durationSeconds: mv.durationSeconds,
+          width: mv.width,
+          height: mv.height,
+          signedUrl: await storage.getSignedReadUrl(mv.storageKey, 3600),
+        }))
+      );
+
+      return { ...activeJob, items, mergedVideos };
     })
   );
 

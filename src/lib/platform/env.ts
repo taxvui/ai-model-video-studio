@@ -43,6 +43,7 @@ export interface StudioEnvConfig {
   klingApiBaseUrl: string;
   klingVideoModel: string;
   klingImageModel: string;
+  klingEnableWebhook: boolean;
 
   appUrl: string;
   appEnv: "development" | "preview" | "production" | "test";
@@ -239,6 +240,7 @@ export async function getRuntimeContext(
     ),
     klingVideoModel: readVar(mergedBindings, "KLING_VIDEO_MODEL") ?? "kling-4.0",
     klingImageModel: readVar(mergedBindings, "KLING_IMAGE_MODEL") ?? "kling-4.0",
+    klingEnableWebhook: readVar(mergedBindings, "KLING_ENABLE_WEBHOOK") === "true",
 
     appUrl: appUrl.replace(/\/+$/g, ""),
     appEnv,

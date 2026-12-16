@@ -9,6 +9,7 @@ import {
   normalizeKlingApiBaseUrl,
 } from "@/lib/platform/env";
 import { signJwtHs256 } from "@/lib/security/crypto";
+import { logEvent } from "@/lib/security/logger";
 import type { ProviderHealthResult } from "@/lib/providers/image/types";
 import type {
   NormalizedProviderVideoStatus,
@@ -68,9 +69,22 @@ function mapKlingStatus(raw: string | undefined): NormalizedProviderVideoStatus 
   return "processing";
 }
 
-function composeFinalPrompt(req: SubmitVideoTaskRequest): string {
+function composeFinalPrompt(
+  req: SubmitVideoTaskRequest,
+  targetDurationSeconds?: number
+): string {
   const cameraCue = describeKlingCameraMovement(req.cameraControl);
-  const parts = [req.prompt.trim()];
+  const parts: string[] = [];
+  if (
+    typeof targetDurationSeconds === "number" &&
+    Number.isFinite(targetDurationSeconds) &&
+    targetDurationSeconds >= 3
+  ) {
+    parts.push(`Generate a ${Math.round(targetDurationSeconds)}-second continuous video.`);
+  }
+  if (req.prompt.trim()) {
+    parts.push(req.prompt.trim());
+  }
   if (cameraCue && !req.prompt.toLowerCase().includes(cameraCue.toLowerCase())) {
     parts.push(cameraCue);
   }
@@ -141,17 +155,18 @@ export class KlingVideoProvider implements VideoProvider {
   } {
     const cap = getVideoModelCapability(req.model);
     const slug = cap.modernSlug || "kling-4.0";
-    const safeDuration = clampToSupportedVideoDuration(req.durationSeconds, req.model);
+    const safeDuration = Math.round(
+      clampToSupportedVideoDuration(req.durationSeconds, req.model)
+    );
     const safeResolution = cap.supportedResolutions.includes(req.resolution)
       ? req.resolution
       : cap.supportedResolutions[cap.supportedResolutions.length - 1];
 
-    const hasOmniExtras = Boolean(req.referImageUrls && req.referImageUrls.length > 0);
+    // Never silently hijack image2video or text2video into /omni-video/* unless explicitly in omni mode or an Omni-only model
     const useOmniEndpoint =
       req.mode === "omni" ||
       slug === "kling-3.0-omni" ||
-      slug === "kling-o1" ||
-      (hasOmniExtras && cap.supportsOmniRefs);
+      slug === "kling-o1";
 
     const options: Record<string, unknown> = {
       watermark_info: { enabled: false },
@@ -174,12 +189,22 @@ export class KlingVideoProvider implements VideoProvider {
     }
 
     // Audio & multi_shot settings per official Kling model specification
-    if (slug === "kling-3.0" || slug === "kling-3.0-omni" || slug === "kling-2.6") {
+    if (
+      slug === "kling-3.0" ||
+      slug === "kling-3.0-omni" ||
+      slug === "kling-3.0-turbo" ||
+      slug === "kling-2.6"
+    ) {
       if (req.nativeAudio !== undefined && cap.supportsNativeAudio) {
         settings.audio = req.nativeAudio ? "native" : "off";
       }
-      if (req.multiShot !== undefined && cap.supportsMultiShot && slug !== "kling-2.6") {
-        settings.multi_shot = Boolean(req.multiShot);
+      if (cap.supportsMultiShot && slug !== "kling-2.6") {
+        // Kling 3.0 official API default for multi_shot is true; required for smooth >10s (11..15s) generation
+        if (safeDuration > 10 || req.multiShot) {
+          settings.multi_shot = true;
+        } else if (req.multiShot !== undefined) {
+          settings.multi_shot = Boolean(req.multiShot);
+        }
       }
     } else if (useOmniEndpoint && (slug === "kling-4.0" || slug === "kling-4.0-flash")) {
       // /omni-video/kling-4.0 audio enum: "native" | "original" (default "native")
@@ -236,7 +261,9 @@ export class KlingVideoProvider implements VideoProvider {
         refNotes.push("Conclude smoothly on @frame_end.");
       }
 
-      const fullPrompt = [composeFinalPrompt(req), ...refNotes].filter(Boolean).join(" ");
+      const fullPrompt = [composeFinalPrompt(req, safeDuration), ...refNotes]
+        .filter(Boolean)
+        .join(" ");
       contents.unshift({ type: "prompt", text: fullPrompt });
 
       settings.aspect_ratio = cap.supportedAspectRatios.includes(req.aspectRatio)
@@ -256,7 +283,7 @@ export class KlingVideoProvider implements VideoProvider {
       return {
         endpointPath: `/text-to-video/${slug}`,
         body: {
-          prompt: composeFinalPrompt(req),
+          prompt: composeFinalPrompt(req, safeDuration),
           settings,
           options,
         },
@@ -298,7 +325,9 @@ export class KlingVideoProvider implements VideoProvider {
       frameCues.push("Start from @image_1 and transition seamlessly to @image_end.");
     }
 
-    const promptText = [composeFinalPrompt(req), ...frameCues].filter(Boolean).join(" ");
+    const promptText = [composeFinalPrompt(req, safeDuration), ...frameCues]
+      .filter(Boolean)
+      .join(" ");
     contents.unshift({ type: "prompt", text: promptText });
 
     return {
@@ -389,11 +418,14 @@ export class KlingVideoProvider implements VideoProvider {
           ? 10
           : 5;
 
+    const finalDurationInt = Math.min(legacyMaxDur, clampedLegacyDur);
     const wantsNativeAudio = Boolean(
       req.nativeAudio && cap.supportsNativeAudio && allow.has("sound")
     );
     const wantsMultiShot = Boolean(
-      req.multiShot && cap.supportsMultiShot && allow.has("multi_shot")
+      (req.multiShot || (apiModelName === "kling-v3" && finalDurationInt > 10)) &&
+        cap.supportsMultiShot &&
+        allow.has("multi_shot")
     );
 
     const resolvedMode = wantsNativeAudio
@@ -411,7 +443,7 @@ export class KlingVideoProvider implements VideoProvider {
     put("model_name", apiModelName);
     put("prompt", finalPrompt);
     put("negative_prompt", req.negativePrompt);
-    put("duration", String(Math.min(legacyMaxDur, clampedLegacyDur)));
+    put("duration", String(finalDurationInt));
     put("mode", resolvedMode);
     if (req.cfgScale !== undefined) {
       put("cfg_scale", req.cfgScale);
@@ -494,6 +526,12 @@ export class KlingVideoProvider implements VideoProvider {
     // 1. Kling Video Effects Center (228 Official Templates: POST /v1/videos/effects)
     if (req.mode === "effects" || req.effectScene) {
       const fxPayload = this.buildEffectsPayload(req);
+      logEvent("info", "kling.submit_request", {
+        protocol: "effects",
+        endpointPath: "/v1/videos/effects",
+        effectScene: req.effectScene ?? null,
+        requestedDurationSeconds: req.durationSeconds,
+      });
       const { res, json } = await this.postJson(token, "/v1/videos/effects", fxPayload);
       if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
         throw new Error(
@@ -506,6 +544,11 @@ export class KlingVideoProvider implements VideoProvider {
       if (!rawId) {
         throw new Error("Kling Effects API did not return a task_id.");
       }
+      logEvent("info", "kling.submit_ok", {
+        protocol: "effects",
+        endpointPath: "/v1/videos/effects",
+        taskId: `fx:${rawId}`,
+      });
       return {
         taskId: `fx:${rawId}`,
         rawStatus: json.data?.task_status ?? json.data?.status ?? "submitted",
@@ -519,6 +562,16 @@ export class KlingVideoProvider implements VideoProvider {
     // 2. Modern Path-Versioned Protocol (/image-to-video/kling-4.0, /image-to-video/kling-4.5-preview, /omni-video/kling-4.0, etc.)
     if (preferModern) {
       const { endpointPath, body } = this.buildModernPayload(req);
+      const sentSettings = (body.settings ?? {}) as Record<string, unknown>;
+      logEvent("info", "kling.submit_request", {
+        protocol: "modern",
+        endpointPath,
+        model: req.model,
+        mode: req.mode,
+        requestedDurationSeconds: req.durationSeconds,
+        sentDurationSeconds: sentSettings.duration ?? null,
+        sentResolution: sentSettings.resolution ?? null,
+      });
       const { res, json } = await this.postJson(token, endpointPath, body);
 
       if (res.ok && (!json.code || json.code === 0)) {
@@ -526,6 +579,12 @@ export class KlingVideoProvider implements VideoProvider {
         if (!modernId) {
           throw new Error("Kling API did not return a task id.");
         }
+        logEvent("info", "kling.submit_ok", {
+          protocol: "modern",
+          endpointPath,
+          taskId: `v4:${modernId}`,
+          sentDurationSeconds: sentSettings.duration ?? null,
+        });
         return {
           taskId: `v4:${modernId}`,
           rawStatus: json.data?.status ?? json.data?.task_status ?? "submitted",
@@ -537,6 +596,14 @@ export class KlingVideoProvider implements VideoProvider {
         res.status === 404 ||
         res.status === 405 ||
         (json.code !== undefined && [1002, 1200].includes(json.code));
+
+      logEvent("warn", "kling.modern_submit_rejected", {
+        endpointPath,
+        httpStatus: res.status,
+        klingCode: json.code ?? null,
+        klingMessage: json.message ?? null,
+        fallingBackToLegacy: canFallbackToLegacy,
+      });
 
       if (!canFallbackToLegacy) {
         throw new Error(
@@ -553,6 +620,15 @@ export class KlingVideoProvider implements VideoProvider {
         ? "/v1/videos/text2video"
         : "/v1/videos/image2video";
     const legacyPayload = this.buildSubmitPayload(req);
+    logEvent("info", "kling.submit_request", {
+      protocol: "legacy_v1",
+      endpointPath: legacyPath,
+      model: req.model,
+      legacyModelName: legacyPayload.model_name ?? null,
+      requestedDurationSeconds: req.durationSeconds,
+      sentDurationSeconds: legacyPayload.duration ?? null,
+      multiShot: legacyPayload.multi_shot ?? false,
+    });
     const { res, json } = await this.postJson(token, legacyPath, legacyPayload);
 
     if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {

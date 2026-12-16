@@ -30,6 +30,14 @@ export async function GET(
   ) {
     const svc = new JobService(ctx, db, storage);
     await svc.advanceVideoJobIfDue(id, false);
+  } else if (
+    (initial.job.jobType === "video_i2v" || initial.job.jobType === "video_t2v") &&
+    initial.job.status === "completed" &&
+    initial.items.length >= 2 &&
+    initial.job.options?.mergeAttempted !== true
+  ) {
+    const svc = new JobService(ctx, db, storage);
+    await svc.ensureMergedVariationsOnce(id, user.id);
   }
 
   const latest = await db.getJobById(id, user.id);
@@ -48,7 +56,28 @@ export async function GET(
     })
   );
 
-  return NextResponse.json({ job: latest.job, items });
+  const rawMerged = Array.isArray(latest.job.options?.mergedVariations)
+    ? (latest.job.options.mergedVariations as Array<{
+        variationIndex: number;
+        assetId: string;
+        storageKey: string;
+        durationSeconds: number;
+        width: number | null;
+        height: number | null;
+      }>)
+    : [];
+  const mergedVideos = await Promise.all(
+    rawMerged.map(async (mv) => ({
+      variationIndex: mv.variationIndex,
+      assetId: mv.assetId,
+      durationSeconds: mv.durationSeconds,
+      width: mv.width,
+      height: mv.height,
+      signedUrl: await storage.getSignedReadUrl(mv.storageKey, 3600),
+    }))
+  );
+
+  return NextResponse.json({ job: latest.job, items, mergedVideos });
 }
 
 export async function DELETE(
