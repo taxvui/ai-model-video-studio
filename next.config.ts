@@ -3,6 +3,12 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   serverExternalPackages: ["cloudflare:workers", "node:sqlite", "pg"],
+  outputFileTracingIncludes: {
+    "/api/**/*": [
+      "migrations/postgres/*.sql",
+      "netlify/database/migrations/*.sql",
+    ],
+  },
   images: {
     unoptimized: true,
   },

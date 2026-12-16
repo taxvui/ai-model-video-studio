@@ -17,7 +17,7 @@ import {
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
 import { clampTotalVideoDuration } from "@/lib/capabilities/matrix";
-import { uploadStudioAsset } from "@/lib/client/upload-asset";
+import { readApiJson, uploadStudioAsset } from "@/lib/client/upload-asset";
 import { VIDEO_IDEA_CATEGORIES } from "@/lib/ideas/generator";
 
 interface ProductDTO {
@@ -178,15 +178,20 @@ export default function IdeasStudioPage() {
           referenceAssetIds: prodAssetId ? [prodAssetId] : [],
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Save failed");
-      setSelectedProductId(data.product.id);
+      const parsed = await readApiJson<{ product: { id: string; name: string } }>(
+        res,
+        locale
+      );
+      if (!parsed.ok || !parsed.data?.product) {
+        throw new Error(parsed.errorMessage || "Save failed");
+      }
+      setSelectedProductId(parsed.data.product.id);
       setProdName("");
       setProdDesc("");
       setProdHighlights("");
       setProdAssetId("");
       await loadAll();
-      pushToast({ kind: "success", title: data.product.name });
+      pushToast({ kind: "success", title: parsed.data.product.name });
     } catch (err) {
       pushToast({
         kind: "error",
@@ -220,16 +225,16 @@ export default function IdeasStudioPage() {
           preservePackaging: draft.preservePackaging,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to generate ideas");
+      const parsed = await readApiJson<{ ideas: unknown[] }>(res, locale);
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.errorMessage || "Failed to generate ideas");
       }
       pushToast({
         kind: "success",
         title:
           locale === "vi"
-            ? `Đã đề xuất ${data.ideas.length} ý tưởng video`
-            : `Generated ${data.ideas.length} video ideas`,
+            ? `Đã đề xuất ${parsed.data.ideas.length} ý tưởng video`
+            : `Generated ${parsed.data.ideas.length} video ideas`,
       });
       await loadAll();
     } catch (err) {

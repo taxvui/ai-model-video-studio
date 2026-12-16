@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { readApiJson } from "@/lib/client/upload-asset";
 import { DICTIONARIES, type StudioDictionary, type StudioLocale } from "@/lib/i18n/dictionaries";
 
 export interface ClientUser {
@@ -81,6 +82,7 @@ interface StudioContextValue {
   authLoading: boolean;
   requiresInitialSetup: boolean;
   defaultAdminEmail: string;
+  authSetupError: string | null;
   refreshAuth: () => Promise<void>;
   logout: () => Promise<void>;
   toasts: ToastMessage[];
@@ -100,6 +102,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [requiresInitialSetup, setRequiresInitialSetup] = useState(false);
   const [defaultAdminEmail, setDefaultAdminEmail] = useState("admin@studio.local");
+  const [authSetupError, setAuthSetupError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [draft, setDraft] = useState<StudioDraftState>(DEFAULT_DRAFT);
 
@@ -147,16 +150,23 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     setAuthLoading(true);
     try {
       const res = await fetch("/api/auth/me", { cache: "no-store" });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          authenticated: boolean;
-          user: ClientUser | null;
-          requiresInitialSetup: boolean;
-          defaultAdminEmail: string;
-        };
+      const parsed = await readApiJson<{
+        authenticated: boolean;
+        user: ClientUser | null;
+        requiresInitialSetup: boolean;
+        defaultAdminEmail: string;
+        databaseConfigured?: boolean;
+        setupError?: string | null;
+      }>(res);
+      if (parsed.ok && parsed.data) {
+        const data = parsed.data;
         setUser(data.user);
         setRequiresInitialSetup(Boolean(data.requiresInitialSetup));
         if (data.defaultAdminEmail) setDefaultAdminEmail(data.defaultAdminEmail);
+        setAuthSetupError(data.setupError ?? null);
+      } else {
+        setUser(null);
+        setAuthSetupError(parsed.errorMessage ?? null);
       }
     } catch {
       setUser(null);
@@ -219,6 +229,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
         authLoading,
         requiresInitialSetup,
         defaultAdminEmail,
+        authSetupError,
         refreshAuth,
         logout,
         toasts,

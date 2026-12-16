@@ -4,12 +4,10 @@
 
 ## 1. Chuẩn bị PostgreSQL & Object Storage (Bắt buộc ở Production)
 Trên môi trường serverless Vercel khi `APP_ENV=production`, hệ thống **chặn tự động `sqlite-local` và `local-fs`** để tránh mất dữ liệu sau cold start:
-- **Database**: Tạo PostgreSQL (Neon, Supabase hoặc Vercel Postgres), lấy `DATABASE_URL` rồi chạy migration:
-  ```bash
-  DATABASE_URL="postgresql://..." npm run db:migrate
-  DATABASE_URL="postgresql://..." npm run atlas:import
-  ```
-- **Storage**: Chọn **Vercel Blob** (`STORAGE_PROVIDER=vercel-blob` + `BLOB_READ_WRITE_TOKEN`) hoặc **Cloudflare R2 / AWS S3** (`STORAGE_PROVIDER=s3` + `STORAGE_BUCKET`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` + cấu hình CORS cho Presigned PUT).
+- **Database (PostgreSQL — Tự động khởi tạo bảng & dữ liệu mẫu)**:
+  - Trên Vercel Dashboard, mở tab **Storage → Connect Database → Neon / Postgres / Supabase** (hoặc khai báo thủ công `DATABASE_URL`). Hệ thống tự nhận diện `DATABASE_URL`, `POSTGRES_URL`, `POSTGRES_PRISMA_URL`, `NEON_DATABASE_URL`, `SUPABASE_DB_URL` cũng như các biến có tiền tố tùy chỉnh `*_POSTGRES_URL` / `*_DATABASE_URL`.
+  - **Không bắt buộc chạy lệnh CLI từ máy cá nhân**: Ngay lần kết nối đầu tiên trên Vercel, ứng dụng tự động khởi tạo toàn bộ 11 bảng schema (`CREATE TABLE IF NOT EXISTS ...`), tài khoản Admin (`ADMIN_EMAIL` + `ADMIN_INITIAL_PASSWORD`) và tự động nạp sẵn 3.194 mẫu thư viện RuiC-PoseAtlas vào PostgreSQL. (Nếu muốn chạy chủ động từ máy local, vẫn có thể dùng `DATABASE_URL="postgresql://..." npm run db:migrate`).
+- **Storage**: Mở tab **Storage → Connect Store → Blob** (hệ thống tự nhận `BLOB_READ_WRITE_TOKEN` hoặc `*_BLOB_READ_WRITE_TOKEN` để kích hoạt `vercel-blob`), hoặc cấu hình **Cloudflare R2 / AWS S3** (`STORAGE_PROVIDER=s3` + `STORAGE_BUCKET`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`).
 
 ## 2. Cấu hình Environment Variables trên Vercel
 Vào **Project Settings → Environment Variables** và khai báo:

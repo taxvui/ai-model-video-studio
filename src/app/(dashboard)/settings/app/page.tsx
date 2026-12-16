@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Shield, UserPlus } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { readApiJson } from "@/lib/client/upload-asset";
 
 export default function AppConfigPage() {
   const { locale, setLocale, theme, toggleTheme, user, t, pushToast } = useStudio();
@@ -57,15 +58,18 @@ export default function AppConfigPage() {
         role: newRole,
       }),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      pushToast({ kind: "error", title: data.error || "Failed to add user" });
+    const parsed = await readApiJson<{ user: { email: string } }>(res, locale);
+    if (!parsed.ok || !parsed.data?.user) {
+      pushToast({
+        kind: "error",
+        title: parsed.errorMessage || "Failed to add user",
+      });
       return;
     }
     setNewEmail("");
     setNewName("");
     setNewPass("");
-    pushToast({ kind: "success", title: data.user.email });
+    pushToast({ kind: "success", title: parsed.data.user.email });
     await loadConfig();
   }
 

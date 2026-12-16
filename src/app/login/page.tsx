@@ -2,8 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Lock, Sparkles } from "lucide-react";
+import { AlertTriangle, Lock, Sparkles } from "lucide-react";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { readApiJson } from "@/lib/client/upload-asset";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -12,6 +13,7 @@ export default function LoginPage() {
     user,
     requiresInitialSetup,
     defaultAdminEmail,
+    authSetupError,
     refreshAuth,
     pushToast,
   } = useStudio();
@@ -43,9 +45,12 @@ export default function LoginPage() {
           ...(requiresInitialSetup ? { name } : {}),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Authentication failed");
+      const parsed = await readApiJson<{ user?: { id: string; email: string } }>(
+        res,
+        locale
+      );
+      if (!parsed.ok) {
+        throw new Error(parsed.errorMessage || "Authentication failed");
       }
       await refreshAuth();
       pushToast({
@@ -85,7 +90,21 @@ export default function LoginPage() {
           </div>
         </div>
 
-        {requiresInitialSetup && (
+        {authSetupError && (
+          <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div className="space-y-1">
+              <p className="font-semibold text-amber-100">
+                {locale === "vi"
+                  ? "Cần hoàn tất cấu hình cơ sở dữ liệu trên Server"
+                  : "Server Database Configuration Required"}
+              </p>
+              <p className="leading-relaxed opacity-90">{authSetupError}</p>
+            </div>
+          </div>
+        )}
+
+        {requiresInitialSetup && !authSetupError && (
           <div className="mb-4 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 text-xs text-indigo-200">
             {locale === "vi"
               ? "Chưa có tài khoản nào trong cơ sở dữ liệu. Hãy tạo mật khẩu quản trị đầu tiên (>= 8 ký tự)."

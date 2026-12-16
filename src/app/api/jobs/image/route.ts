@@ -93,7 +93,7 @@ const CreateImageJobSchema = z.object({
 });
 
 export async function POST(req: Request) {
-  const authRes = await withAuth(req);
+  const authRes = await withAuth(req, { requireStorage: true });
   if (!authRes.ok) return authRes.response;
   const { ctx, db, storage, user } = authRes.value;
 

@@ -29,6 +29,7 @@ import {
   type MergedFullVideoItem,
 } from "@/components/studio/StoryreelPlayer";
 import { getKlingEffectsCatalogStats } from "@/lib/capabilities/kling-effects";
+import { readApiJson } from "@/lib/client/upload-asset";
 
 interface HistoryJobDTO {
   id: string;
@@ -565,9 +566,12 @@ export default function HistoryPage() {
 
   async function handleRetry(id: string) {
     const res = await fetch(`/api/jobs/${id}/retry`, { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) {
-      pushToast({ kind: "error", title: data.error || "Retry failed" });
+    const parsed = await readApiJson<Record<string, unknown>>(res, locale);
+    if (!parsed.ok) {
+      pushToast({
+        kind: "error",
+        title: parsed.errorMessage || "Retry failed",
+      });
       return;
     }
     pushToast({

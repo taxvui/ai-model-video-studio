@@ -117,6 +117,122 @@ function readVar(
   return undefined;
 }
 
+export function isEphemeralServerlessEnvironment(): boolean {
+  return Boolean(
+    typeof process !== "undefined" &&
+      process.env &&
+      (process.env.VERCEL ||
+        process.env.NETLIFY ||
+        process.env.CF_PAGES ||
+        process.env.AWS_LAMBDA_FUNCTION_NAME)
+  );
+}
+
+const STANDARD_DATABASE_URL_KEYS = [
+  "DATABASE_URL",
+  "NETLIFY_DB_URL",
+  "NETLIFY_DATABASE_URL",
+  "POSTGRES_URL",
+  "POSTGRES_PRISMA_URL",
+  "POSTGRES_URL_NON_POOLING",
+  "NEON_DATABASE_URL",
+  "SUPABASE_DB_URL",
+] as const;
+
+const PREFIXED_DATABASE_URL_REGEX =
+  /(?:^|_)(?:DATABASE_URL|POSTGRES_URL|POSTGRES_PRISMA_URL|POSTGRES_URL_NON_POOLING|DB_URL)$/i;
+const POSTGRES_SCHEME_REGEX = /^postgres(?:ql)?:\/\//i;
+
+function resolveDatabaseUrl(
+  bindings: CloudflareWorkerBindings,
+  overrides?: Partial<Record<string, string | undefined>>
+): string | undefined {
+  const explicitlyCleared = Boolean(
+    overrides &&
+      STANDARD_DATABASE_URL_KEYS.some(
+        (k) => Object.prototype.hasOwnProperty.call(overrides, k) && !overrides[k]?.trim()
+      )
+  );
+  if (explicitlyCleared) {
+    for (const key of STANDARD_DATABASE_URL_KEYS) {
+      const ov = overrides?.[key];
+      if (typeof ov === "string" && ov.trim().length > 0) return ov.trim();
+    }
+    return undefined;
+  }
+
+  for (const key of STANDARD_DATABASE_URL_KEYS) {
+    const val = readVar(bindings, key);
+    if (val) return val;
+  }
+
+  for (const [key, rawVal] of Object.entries(bindings)) {
+    if (
+      typeof rawVal === "string" &&
+      PREFIXED_DATABASE_URL_REGEX.test(key) &&
+      POSTGRES_SCHEME_REGEX.test(rawVal.trim())
+    ) {
+      return rawVal.trim();
+    }
+  }
+
+  if (typeof process !== "undefined" && process.env) {
+    for (const [key, rawVal] of Object.entries(process.env)) {
+      if (
+        typeof rawVal === "string" &&
+        PREFIXED_DATABASE_URL_REGEX.test(key) &&
+        POSTGRES_SCHEME_REGEX.test(rawVal.trim())
+      ) {
+        return rawVal.trim();
+      }
+    }
+  }
+
+  return undefined;
+}
+
+const PREFIXED_BLOB_TOKEN_REGEX = /(?:^|_)BLOB_READ_WRITE_TOKEN$/i;
+
+function resolveBlobReadWriteToken(
+  bindings: CloudflareWorkerBindings,
+  overrides?: Partial<Record<string, string | undefined>>
+): string | undefined {
+  if (
+    overrides &&
+    Object.prototype.hasOwnProperty.call(overrides, "BLOB_READ_WRITE_TOKEN") &&
+    !overrides.BLOB_READ_WRITE_TOKEN?.trim()
+  ) {
+    return undefined;
+  }
+
+  const direct = readVar(bindings, "BLOB_READ_WRITE_TOKEN");
+  if (direct) return direct;
+
+  for (const [key, rawVal] of Object.entries(bindings)) {
+    if (
+      typeof rawVal === "string" &&
+      rawVal.trim().length > 0 &&
+      PREFIXED_BLOB_TOKEN_REGEX.test(key)
+    ) {
+      return rawVal.trim();
+    }
+  }
+
+  if (typeof process !== "undefined" && process.env) {
+    for (const [key, rawVal] of Object.entries(process.env)) {
+      if (
+        typeof rawVal === "string" &&
+        rawVal.trim().startsWith("vercel_blob_rw_") &&
+        PREFIXED_BLOB_TOKEN_REGEX.test(key)
+      ) {
+        return rawVal.trim();
+      }
+    }
+  }
+
+  return undefined;
+}
+
 async function resolveCloudflareBindings(): Promise<{
   bindings: CloudflareWorkerBindings;
   isWorkers: boolean;
@@ -186,6 +302,7 @@ export async function getRuntimeContext(
   const netlifyBlobsContextConfigured = Boolean(
     readVar(mergedBindings, "NETLIFY_BLOBS_CONTEXT")
   );
+  const resolvedBlobToken = resolveBlobReadWriteToken(mergedBindings, overrides);
 
   const rawStorage = readVar(mergedBindings, "STORAGE_PROVIDER");
   let storageProvider: StudioEnvConfig["storageProvider"] = "local-fs";
@@ -199,7 +316,7 @@ export async function getRuntimeContext(
     readVar(mergedBindings, "STORAGE_SECRET_ACCESS_KEY")
   ) {
     storageProvider = "s3";
-  } else if (readVar(mergedBindings, "BLOB_READ_WRITE_TOKEN")) {
+  } else if (resolvedBlobToken) {
     storageProvider = "vercel-blob";
   } else if (
     netlifyBlobsContextConfigured ||
@@ -222,11 +339,7 @@ export async function getRuntimeContext(
       : readVar(mergedBindings, "URL") ?? "http://localhost:3000");
 
   const netlifyDbUrl = readVar(mergedBindings, "NETLIFY_DB_URL");
-  const databaseUrl =
-    readVar(mergedBindings, "DATABASE_URL") ??
-    netlifyDbUrl ??
-    readVar(mergedBindings, "NETLIFY_DATABASE_URL") ??
-    readVar(mergedBindings, "POSTGRES_URL");
+  const databaseUrl = resolveDatabaseUrl(mergedBindings, overrides);
 
   const resolvedAdminEmail = (
     readVar(mergedBindings, "ADMIN_EMAIL") ??
@@ -272,7 +385,7 @@ export async function getRuntimeContext(
       /\/+$/g,
       ""
     ),
-    blobReadWriteToken: readVar(mergedBindings, "BLOB_READ_WRITE_TOKEN"),
+    blobReadWriteToken: resolvedBlobToken,
     netlifySiteId: readVar(mergedBindings, "NETLIFY_SITE_ID"),
     netlifyAuthToken: readVar(mergedBindings, "NETLIFY_AUTH_TOKEN"),
 
@@ -372,6 +485,14 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
       ? "postgres"
       : "sqlite-local";
 
+  const serverlessProd =
+    env.appEnv === "production" && isEphemeralServerlessEnvironment();
+
+  const databaseConfigured =
+    dbAdapter === "d1" || dbAdapter === "postgres"
+      ? true
+      : runtime === "node" && !serverlessProd;
+
   const storageConfigured =
     env.storageProvider === "r2-binding"
       ? Boolean(bindings.STORAGE_BUCKET)
@@ -386,7 +507,7 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
                 env.netlifyBlobsContextConfigured ||
                   (env.netlifySiteId && env.netlifyAuthToken)
               )
-            : runtime === "node";
+            : runtime === "node" && !serverlessProd;
 
   return {
     runtime,
@@ -408,7 +529,7 @@ export function getSafeDiagnosticStatus(ctx: RuntimeContext): SafeDiagnosticStat
     },
     database: {
       adapter: dbAdapter,
-      configured: true,
+      configured: databaseConfigured,
     },
     storage: {
       adapter: env.storageProvider,

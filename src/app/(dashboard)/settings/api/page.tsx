@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Loader2, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { readApiJson } from "@/lib/client/upload-asset";
 
 interface TestResultItem {
   configured: boolean;
@@ -57,15 +58,26 @@ export default function ApiSettingsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target }),
       });
-      const data = await res.json();
-      if (res.ok && data.results) {
-        setTestResults((prev) => ({ ...prev, ...data.results }));
+      const parsed = await readApiJson<{
+        results?: Record<string, TestResultItem>;
+      }>(res, locale);
+      if (parsed.ok && parsed.data?.results) {
+        setTestResults((prev) => ({ ...prev, ...parsed.data!.results }));
         pushToast({
           kind: "info",
           title:
             locale === "vi"
               ? "Đã kiểm tra kết nối server-side"
               : "Server-side connection check complete",
+        });
+      } else if (!parsed.ok) {
+        pushToast({
+          kind: "error",
+          title:
+            locale === "vi"
+              ? "Không thể kiểm tra kết nối"
+              : "Connection check failed",
+          description: parsed.errorMessage,
         });
       }
     } finally {

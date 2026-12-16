@@ -290,6 +290,13 @@ export function evaluateDeployPreflight(options = {}) {
   if (env.APP_ENV === "production" || options.requireProductionEnv) {
     // Detect accidental local-fs / sqlite-local in production
     const explicitStorage = (env.STORAGE_PROVIDER || "").trim();
+    const hasPrefixedBlobToken = Object.entries(env).some(
+      ([k, v]) =>
+        /(?:^|_)BLOB_READ_WRITE_TOKEN$/i.test(k) &&
+        typeof v === "string" &&
+        v.trim().length > 0
+    );
+
     const hasCloudStorage =
       explicitStorage === "r2-binding" ||
       (explicitStorage === "s3" &&
@@ -300,6 +307,7 @@ export function evaluateDeployPreflight(options = {}) {
             env.STORAGE_SECRET_ACCESS_KEY
         )) ||
       Boolean(env.BLOB_READ_WRITE_TOKEN) ||
+      hasPrefixedBlobToken ||
       Boolean(env.NETLIFY_BLOBS_CONTEXT) ||
       Boolean(env.NETLIFY_SITE_ID && env.NETLIFY_AUTH_TOKEN) ||
       target === "cloudflare";
@@ -316,13 +324,28 @@ export function evaluateDeployPreflight(options = {}) {
       }
     }
 
+    const hasPrefixedPostgresUrl = Object.entries(env).some(
+      ([k, v]) =>
+        /(?:^|_)(?:DATABASE_URL|POSTGRES_URL|POSTGRES_PRISMA_URL|POSTGRES_URL_NON_POOLING|DB_URL)$/i.test(
+          k
+        ) &&
+        typeof v === "string" &&
+        /^postgres(?:ql)?:\/\//i.test(v.trim())
+    );
+
     const hasCloudDb =
       Boolean(
         env.DATABASE_URL ||
           env.NETLIFY_DB_URL ||
           env.NETLIFY_DATABASE_URL ||
-          env.POSTGRES_URL
-      ) || target === "cloudflare";
+          env.POSTGRES_URL ||
+          env.POSTGRES_PRISMA_URL ||
+          env.POSTGRES_URL_NON_POOLING ||
+          env.NEON_DATABASE_URL ||
+          env.SUPABASE_DB_URL
+      ) ||
+      hasPrefixedPostgresUrl ||
+      target === "cloudflare";
 
     if (!hasCloudDb) {
       if (target === "vps" && env.ALLOW_LOCAL_PERSISTENCE === "true") {

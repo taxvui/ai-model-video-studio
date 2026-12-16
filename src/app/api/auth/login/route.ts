@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { apiError, parseJsonBody } from "@/lib/api/http";
+import { apiError, formatInfrastructureError, parseJsonBody } from "@/lib/api/http";
 import { getDatabaseProvider } from "@/lib/db";
 import { getRuntimeContext } from "@/lib/platform/env";
 import {
@@ -10,6 +10,7 @@ import {
   toPublicUser,
   verifyCredentials,
 } from "@/lib/security/auth";
+import { logEvent } from "@/lib/security/logger";
 import { checkRateLimit, getClientIp } from "@/lib/security/rate-limit";
 
 const LoginSchema = z.object({
@@ -23,48 +24,66 @@ export async function POST(req: Request) {
   const parsed = await parseJsonBody(req, LoginSchema);
   if (!parsed.ok) return parsed.response;
 
-  const ctx = await getRuntimeContext();
-  const db = await getDatabaseProvider(ctx);
+  try {
+    const ctx = await getRuntimeContext();
+    const db = await getDatabaseProvider(ctx);
 
-  const ip = getClientIp(req);
-  const rl = await checkRateLimit(db, "auth_login", ip, 20, 60_000);
-  if (!rl.allowed) {
-    return apiError("Too many login attempts. Please wait 1 minute.", 429);
-  }
-
-  const bootstrap = await ensureAdminBootstrapped(ctx, db);
-
-  if (parsed.data.mode === "setup") {
-    if (bootstrap.hasUsers) {
-      return apiError("Initial admin setup is already completed. Please sign in.", 403);
+    const ip = getClientIp(req);
+    const rl = await checkRateLimit(db, "auth_login", ip, 20, 60_000);
+    if (!rl.allowed) {
+      return apiError("Too many login attempts. Please wait 1 minute.", 429);
     }
-    const created = await registerUser(db, {
-      email: parsed.data.email,
-      name: parsed.data.name || "Studio Admin",
-      password: parsed.data.password,
-      role: "admin",
-    });
-    const session = await createSessionCookieHeader(ctx, db, created);
+
+    const bootstrap = await ensureAdminBootstrapped(ctx, db);
+
+    if (parsed.data.mode === "setup") {
+      if (bootstrap.hasUsers) {
+        return apiError(
+          "Initial admin setup is already completed. Please sign in.",
+          403
+        );
+      }
+      const created = await registerUser(db, {
+        email: parsed.data.email,
+        name: parsed.data.name || "Studio Admin",
+        password: parsed.data.password,
+        role: "admin",
+      });
+      const session = await createSessionCookieHeader(ctx, db, created);
+      return NextResponse.json(
+        { user: toPublicUser(created) },
+        {
+          status: 201,
+          headers: { "Set-Cookie": session.setCookieHeader },
+        }
+      );
+    }
+
+    const user = await verifyCredentials(
+      db,
+      parsed.data.email,
+      parsed.data.password
+    );
+    if (!user) {
+      return apiError("Invalid email or password", 401);
+    }
+
+    const session = await createSessionCookieHeader(ctx, db, user);
     return NextResponse.json(
-      { user: toPublicUser(created) },
+      { user: toPublicUser(user) },
       {
-        status: 201,
+        status: 200,
         headers: { "Set-Cookie": session.setCookieHeader },
       }
     );
+  } catch (err) {
+    const formatted = formatInfrastructureError(err);
+    logEvent("error", "auth.login_error", {
+      code: formatted.code,
+      message: formatted.message,
+    });
+    return apiError(formatted.message, formatted.status, {
+      code: formatted.code,
+    });
   }
-
-  const user = await verifyCredentials(db, parsed.data.email, parsed.data.password);
-  if (!user) {
-    return apiError("Invalid email or password", 401);
-  }
-
-  const session = await createSessionCookieHeader(ctx, db, user);
-  return NextResponse.json(
-    { user: toPublicUser(user) },
-    {
-      status: 200,
-      headers: { "Set-Cookie": session.setCookieHeader },
-    }
-  );
 }

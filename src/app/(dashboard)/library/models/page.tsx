@@ -6,6 +6,7 @@ import { ReferenceCompareSlider } from "@/components/characters/ReferenceCompare
 import { StudioShell } from "@/components/layout/StudioShell";
 import { AtlasBrowser } from "@/components/library/AtlasBrowser";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { readApiJson } from "@/lib/client/upload-asset";
 
 interface CharacterProfileDTO {
   id: string;
@@ -94,8 +95,10 @@ export default function ModelsLibraryPage() {
           },
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Create failed");
+      const parsed = await readApiJson<Record<string, unknown>>(res, locale);
+      if (!parsed.ok) {
+        throw new Error(parsed.errorMessage || "Create failed");
+      }
       pushToast({
         kind: "success",
         title: locale === "vi" ? "Đã tạo Character Profile" : "Character Profile Created",

@@ -103,6 +103,20 @@ export async function readApiJson<T>(
       };
     }
 
+    if (res.status === 500 || res.status === 503) {
+      const plainErr = trimmed && !trimmed.startsWith("<") ? trimmed.slice(0, 140) : "";
+      return {
+        ok: false,
+        status: res.status,
+        data: null,
+        errorMessage:
+          plainErr ||
+          (locale === "vi"
+            ? `Máy chủ gặp lỗi cấu hình hoặc kết nối (HTTP ${res.status}). Vui lòng kiểm tra DATABASE_URL / AUTH_SECRET trong Environment Variables và Redeploy.`
+            : `Server configuration or runtime error (HTTP ${res.status}). Check DATABASE_URL / AUTH_SECRET in Environment Variables and redeploy.`),
+      };
+    }
+
     const plainPreview = trimmed && !trimmed.startsWith("<")
       ? trimmed.slice(0, 140)
       : "";

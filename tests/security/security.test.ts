@@ -3,7 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getDatabaseProvider } from "@/lib/db";
+import {
+  ensurePostgresSchemaInitialized,
+  normalizePostgresPoolConfig,
+} from "@/lib/db/postgres-provider";
+import { POSTGRES_INITIAL_SCHEMA_STATEMENTS } from "@/lib/db/postgres-schema";
 import { createSqliteLocalProvider } from "@/lib/db/sqlite-local-provider";
+import { readApiJson } from "@/lib/client/upload-asset";
+import { POST as loginPost } from "@/app/api/auth/login/route";
+import { GET as authMeGet } from "@/app/api/auth/me/route";
 import { parseImageMetadata } from "@/lib/media/image-metadata";
 import { persistValidatedImageUpload } from "@/lib/media/persist-upload";
 import { getRuntimeContext, getSafeDiagnosticStatus } from "@/lib/platform/env";
@@ -321,5 +329,100 @@ describe("Security Controls", () => {
     });
     expect(vercelCtx.env.appUrl).toBe("https://studio-prod.vercel.app");
     expect(vercelCtx.env.klingEnableWebhook).toBe(true);
+  });
+
+  it("returns structured JSON 503/200 on Vercel auth routes instead of empty 500 and handles empty responses in readApiJson", async () => {
+    const prevVercel = process.env.VERCEL;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevDbUrl = process.env.DATABASE_URL;
+    process.env.VERCEL = "1";
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+    delete process.env.DATABASE_URL;
+
+    try {
+      const meRes = await authMeGet(new Request("https://studio-prod.vercel.app/api/auth/me"));
+      expect(meRes.status).toBe(200);
+      const meJson = await meRes.json();
+      expect(meJson.authenticated).toBe(false);
+      expect(meJson.databaseConfigured).toBe(false);
+      expect(meJson.setupErrorCode).toBe("DATABASE_NOT_CONFIGURED");
+      expect(meJson.setupError).toContain("PostgreSQL");
+
+      const loginRes = await loginPost(
+        new Request("https://studio-prod.vercel.app/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "login",
+            email: "admin@studio.local",
+            password: "password1234",
+          }),
+        })
+      );
+      expect(loginRes.status).toBe(503);
+      const loginJson = await loginRes.json();
+      expect(loginJson.error).toContain("PostgreSQL");
+      expect(loginJson.details?.code).toBe("DATABASE_NOT_CONFIGURED");
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      if (prevNodeEnv === undefined) {
+        delete (process.env as Record<string, string | undefined>).NODE_ENV;
+      } else {
+        (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+      }
+      if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+    }
+
+    // Empty 500 body never throws JSON.parse SyntaxError in readApiJson
+    const empty500 = new Response("", { status: 500 });
+    const parsedEmpty = await readApiJson(empty500, "vi");
+    expect(parsedEmpty.ok).toBe(false);
+    expect(parsedEmpty.status).toBe(500);
+    expect(parsedEmpty.errorMessage).toContain("DATABASE_URL");
+  });
+
+  it("auto-detects Vercel Marketplace Postgres/Blob aliases, normalizes pg sslmode=require, and bootstraps empty Postgres schema", async () => {
+    const prefixedCtx = await getRuntimeContext({
+      STUDIO_POSTGRES_URL: "postgresql://user:secret@db.example.supabase.co:5432/postgres?sslmode=require",
+      STUDIO_BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_test_token_123",
+    });
+    expect(prefixedCtx.env.databaseUrl).toContain("db.example.supabase.co");
+    expect(prefixedCtx.env.storageProvider).toBe("vercel-blob");
+    expect(prefixedCtx.env.blobReadWriteToken).toBe("vercel_blob_rw_test_token_123");
+
+    const pgCfg = normalizePostgresPoolConfig(
+      "postgresql://user:secret@db.example.supabase.co:5432/postgres?sslmode=require",
+      "pg"
+    );
+    expect(pgCfg.connectionString).toContain("uselibpqcompat=true");
+    expect(pgCfg.connectionTimeoutMillis).toBe(8_000);
+
+    const executedQueries: string[] = [];
+    const mockPool = {
+      async query(sql: string) {
+        executedQueries.push(sql);
+        if (sql.includes("to_regclass")) {
+          return { rows: [{ users_tbl: null, atlas_tbl: null, items_tbl: null, rl_tbl: null }] };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      async connect() {
+        return {
+          async query() {
+            return { rows: [], rowCount: 0 };
+          },
+          release() {},
+        };
+      },
+    };
+
+    await ensurePostgresSchemaInitialized(
+      mockPool,
+      "test-empty-pg-bootstrap",
+      "cloudflare-workers"
+    );
+    // 1 probe query + all DDL statements
+    expect(executedQueries.length).toBe(1 + POSTGRES_INITIAL_SCHEMA_STATEMENTS.length);
   });
 });
