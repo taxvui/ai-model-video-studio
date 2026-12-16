@@ -26,7 +26,7 @@ Tất cả các endpoint dưới đây yêu cầu session cookie `studio_session
 - `GET /api/ideas` & `PATCH / DELETE /api/ideas/[id]`
 - `GET / POST /api/collections` & `GET / POST /api/collections/[id]`
 
-## Async Jobs, Kling Cloud History & Webhooks
+## Async Jobs, Gemini & Kling Cloud History & Webhooks
 - `POST /api/jobs/image` — Khởi tạo tác vụ Gemini (`image` hoặc `image_series`), kiểm tra ownership `asset:*`, trả `202 Accepted`.
 - `POST /api/jobs/video` — Khởi tạo tác vụ Kling (`image2video`, `omni`, `effects`, `text2video`) theo kế hoạch xác thực `buildVerifiedVideoRenderPlan` (`<= 16` sub-tasks/job), trả `202 Accepted`.
 - `GET /api/jobs` — Danh sách lịch sử có lọc (`jobType`, `model`, `status`, `dateFrom`) & phân trang.
@@ -36,7 +36,8 @@ Tất cả các endpoint dưới đây yêu cầu session cookie `studio_session
 - `POST /api/jobs/bulk-delete` — `{ ids: string[] }`.
 - `POST /api/jobs/tick` — Endpoint cho Cron worker quét các job đến hạn hoặc bị treo.
 - `POST /api/webhooks/kling?token=...` — Callback từ Kling AI; từ chối `403` nếu token hết hạn hoặc `token.jobId` không khớp với job sở hữu `taskId`.
-- `GET /api/kling/history?deep=0|1` & `POST /api/kling/history/import` — Đồng bộ và lưu trữ vĩnh viễn lịch sử ảnh/video từ tài khoản Kling API về Storage của Studio.
+- `GET /api/gemini/history?deep=0|1&lookupId=...`, `GET /api/gemini/media-proxy` & `POST /api/gemini/history/import` — Lấy toàn bộ danh sách ảnh & video từ tài khoản Google Gemini API (`files.list` + `interactions.get` + kho GenerateContent tại Studio), stream qua server proxy (không lộ `GEMINI_API_KEY`, hỗ trợ HTTP Range) và lưu trữ vĩnh viễn về Storage của Studio.
+- `GET /api/kling/history?deep=0|1`, `GET /api/kling/media-proxy` & `POST /api/kling/history/import` — Đồng bộ và lưu trữ vĩnh viễn lịch sử ảnh/video từ tài khoản Kling API về Storage của Studio.
 
 ## Settings & Diagnostics
 - `GET /api/settings/status` — Trả trạng thái cấu hình (không bao giờ chứa giá trị secret).

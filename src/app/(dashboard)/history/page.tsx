@@ -118,15 +118,85 @@ interface KlingCloudSummaryDTO {
   deepScan: boolean;
 }
 
+type GeminiMediaLocatorDTO =
+  | { kind: "file"; fileId: string; fileName: string }
+  | { kind: "interaction"; interactionId: string; outputIndex: number }
+  | { kind: "studio_asset"; assetId: string };
+
+interface GeminiCloudOutputDTO {
+  id: string;
+  type: "video" | "image";
+  mimeType: string;
+  index: number;
+  locator: GeminiMediaLocatorDTO;
+  sizeBytes?: number;
+  durationSeconds?: number;
+  width?: number | null;
+  height?: number | null;
+  proxyUrl: string;
+  downloadUrl: string;
+  savedAssetId: string | null;
+  savedSignedUrl: string | null;
+}
+
+interface GeminiCloudItemDTO {
+  itemId: string;
+  rawId: string;
+  source: "files_api" | "interactions_api" | "studio_archive";
+  sourceLabel: string;
+  mediaKind: "video" | "image" | "mixed";
+  status: "queued" | "processing" | "completed" | "failed";
+  rawStatus: string;
+  statusMessage?: string;
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt?: string;
+  expirationTime?: string;
+  durationSeconds?: number;
+  sizeBytes?: number;
+  displayName?: string;
+  prompt?: string;
+  modelName?: string;
+  aspectRatio?: string;
+  fileSource?: string;
+  studioJobId: string | null;
+  outputs: GeminiCloudOutputDTO[];
+}
+
+interface GeminiCloudSummaryDTO {
+  totalItems: number;
+  totalVideos: number;
+  totalImages: number;
+  completedItems: number;
+  processingItems: number;
+  failedItems: number;
+  filesApiCount: number;
+  interactionsCount: number;
+  studioArchiveCount: number;
+  pagesQueried: number;
+  deepScan: boolean;
+}
+
 const KLING_PAGE_SIZE = 12;
+const GEMINI_PAGE_SIZE = 12;
+
+function formatByteSize(bytes?: number): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
+    return null;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 export default function HistoryPage() {
   const router = useRouter();
   const { locale, user, t, draft, updateDraft, pushToast } = useStudio();
 
-  const [activeTab, setActiveTab] = useState<"studio" | "kling_cloud">(
-    "studio"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "studio" | "gemini_cloud" | "kling_cloud"
+  >("studio");
 
   // Studio DB Job History state
   const [jobs, setJobs] = useState<HistoryJobDTO[]>([]);
@@ -161,6 +231,24 @@ export default function HistoryPage() {
     {}
   );
   const [batchArchiving, setBatchArchiving] = useState(false);
+
+  // Gemini Cloud API Media History state
+  const [geminiItems, setGeminiItems] = useState<GeminiCloudItemDTO[]>([]);
+  const [geminiSummary, setGeminiSummary] =
+    useState<GeminiCloudSummaryDTO | null>(null);
+  const [geminiLoadedOnce, setGeminiLoadedOnce] = useState(false);
+  const [geminiLoading, setGeminiLoading] = useState(false);
+  const [geminiDeepScanning, setGeminiDeepScanning] = useState(false);
+  const [geminiError, setGeminiError] = useState<string | null>(null);
+  const [geminiKindFilter, setGeminiKindFilter] = useState<
+    "all" | "video" | "image"
+  >("all");
+  const [geminiStatusFilter, setGeminiStatusFilter] = useState<string>("all");
+  const [geminiSourceFilter, setGeminiSourceFilter] = useState<string>("all");
+  const [geminiSearch, setGeminiSearch] = useState("");
+  const [geminiLookupId, setGeminiLookupId] = useState("");
+  const [geminiPage, setGeminiPage] = useState(1);
+  const [geminiBatchArchiving, setGeminiBatchArchiving] = useState(false);
 
   const loadJobs = useCallback(async () => {
     setLoading(true);
@@ -272,6 +360,384 @@ export default function HistoryPage() {
       void loadKlingCloudHistory(false);
     }
   }, [user, activeTab, klingLoadedOnce, klingLoading, loadKlingCloudHistory]);
+
+  const loadGeminiCloudHistory = useCallback(
+    async (deep = false, explicitLookupId?: string) => {
+      if (deep) {
+        setGeminiDeepScanning(true);
+      } else {
+        setGeminiLoading(true);
+      }
+      setGeminiError(null);
+      try {
+        const qs = new URLSearchParams({ deep: deep ? "1" : "0" });
+        const cleanLookup = (explicitLookupId ?? "").trim();
+        if (cleanLookup) {
+          qs.set("lookupId", cleanLookup);
+        }
+        const res = await fetch(`/api/gemini/history?${qs.toString()}`, {
+          cache: "no-store",
+        });
+        const parsed = await readApiJson<{
+          items?: GeminiCloudItemDTO[];
+          summary?: GeminiCloudSummaryDTO;
+          lookupFound?: boolean;
+          error?: string;
+        }>(res, locale);
+
+        if (!parsed.ok || !parsed.data) {
+          const msg =
+            parsed.errorMessage ||
+            (locale === "vi"
+              ? "Không thể tải lịch sử ảnh/video từ Gemini API."
+              : "Failed to load media history from Gemini API.");
+          setGeminiError(msg);
+          pushToast({ kind: "error", title: msg });
+          return;
+        }
+
+        setGeminiItems(parsed.data.items ?? []);
+        setGeminiSummary(parsed.data.summary ?? null);
+        setGeminiLoadedOnce(true);
+        setGeminiPage(1);
+
+        if (cleanLookup) {
+          pushToast({
+            kind: parsed.data.lookupFound ? "success" : "error",
+            title: parsed.data.lookupFound
+              ? locale === "vi"
+                ? `Đã tìm thấy và nạp dữ liệu Gemini cho ID: ${cleanLookup}`
+                : `Found Gemini media for ID: ${cleanLookup}`
+              : locale === "vi"
+                ? `Không tìm thấy File ID / Interaction ID "${cleanLookup}" trên Gemini API (hoặc file đã hết hạn lưu trữ).`
+                : `Gemini ID "${cleanLookup}" was not found or has expired.`,
+          });
+        } else if (deep) {
+          pushToast({
+            kind: "success",
+            title:
+              locale === "vi"
+                ? `Đã đồng bộ kho Gemini API (${parsed.data.summary?.totalImages ?? 0} ảnh, ${parsed.data.summary?.totalVideos ?? 0} video)`
+                : `Gemini deep sync complete (${parsed.data.summary?.totalImages ?? 0} images, ${parsed.data.summary?.totalVideos ?? 0} videos)`,
+          });
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Failed to query Gemini Cloud API";
+        setGeminiError(msg);
+      } finally {
+        setGeminiLoading(false);
+        setGeminiDeepScanning(false);
+      }
+    },
+    [locale, pushToast]
+  );
+
+  useEffect(() => {
+    if (
+      user &&
+      activeTab === "gemini_cloud" &&
+      !geminiLoadedOnce &&
+      !geminiLoading
+    ) {
+      void loadGeminiCloudHistory(false);
+    }
+  }, [
+    user,
+    activeTab,
+    geminiLoadedOnce,
+    geminiLoading,
+    loadGeminiCloudHistory,
+  ]);
+
+  const filteredGeminiItems = useMemo(() => {
+    const q = geminiSearch.trim().toLowerCase();
+    return geminiItems.filter((item) => {
+      if (geminiKindFilter === "video") {
+        const hasVideo =
+          item.mediaKind === "video" ||
+          item.mediaKind === "mixed" ||
+          item.outputs.some((o) => o.type === "video");
+        if (!hasVideo) return false;
+      } else if (geminiKindFilter === "image") {
+        const hasImage =
+          item.mediaKind === "image" ||
+          item.mediaKind === "mixed" ||
+          item.outputs.some((o) => o.type === "image");
+        if (!hasImage) return false;
+      }
+
+      if (geminiStatusFilter !== "all") {
+        if (geminiStatusFilter === "processing") {
+          if (item.status !== "processing" && item.status !== "queued") {
+            return false;
+          }
+        } else if (item.status !== geminiStatusFilter) {
+          return false;
+        }
+      }
+
+      if (geminiSourceFilter !== "all" && item.source !== geminiSourceFilter) {
+        return false;
+      }
+
+      if (q) {
+        const haystack = [
+          item.rawId,
+          item.itemId,
+          item.displayName,
+          item.sourceLabel,
+          item.modelName,
+          item.prompt,
+          item.statusMessage,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [
+    geminiItems,
+    geminiKindFilter,
+    geminiStatusFilter,
+    geminiSourceFilter,
+    geminiSearch,
+  ]);
+
+  const totalGeminiPages = Math.max(
+    1,
+    Math.ceil(filteredGeminiItems.length / GEMINI_PAGE_SIZE)
+  );
+  const pagedGeminiItems = useMemo(() => {
+    const safePage = Math.min(geminiPage, totalGeminiPages);
+    const start = (safePage - 1) * GEMINI_PAGE_SIZE;
+    return filteredGeminiItems.slice(start, start + GEMINI_PAGE_SIZE);
+  }, [filteredGeminiItems, geminiPage, totalGeminiPages]);
+
+  async function importGeminiOutputToStudio(
+    item: GeminiCloudItemDTO,
+    out: GeminiCloudOutputDTO,
+    targetKind?:
+      | "generated_video"
+      | "generated_image"
+      | "face"
+      | "outfit"
+      | "model",
+    silent = false
+  ): Promise<{ assetId: string; signedUrl: string } | null> {
+    if (out.savedAssetId && out.savedSignedUrl) {
+      if (
+        out.locator.kind === "studio_asset" ||
+        !targetKind ||
+        targetKind === "generated_video" ||
+        targetKind === "generated_image"
+      ) {
+        return { assetId: out.savedAssetId, signedUrl: out.savedSignedUrl };
+      }
+    }
+
+    if (out.locator.kind === "studio_asset") {
+      return null;
+    }
+
+    const key = `gemini:${item.itemId}:${out.index}:${targetKind ?? "default"}`;
+    setImportingKeys((prev) => ({ ...prev, [key]: true }));
+    try {
+      const payload =
+        out.locator.kind === "file"
+          ? {
+              source: "file" as const,
+              fileId: out.locator.fileId,
+              outputIndex: out.index,
+              mediaType: out.type,
+              targetKind,
+              label: item.displayName,
+              durationSeconds: out.durationSeconds ?? item.durationSeconds,
+              modelName: item.modelName ?? item.sourceLabel,
+              prompt: item.prompt,
+            }
+          : {
+              source: "interaction" as const,
+              interactionId: out.locator.interactionId,
+              outputIndex: out.locator.outputIndex,
+              mediaType: out.type,
+              targetKind,
+              label: item.displayName,
+              durationSeconds: out.durationSeconds ?? item.durationSeconds,
+              modelName: item.modelName ?? item.sourceLabel,
+              prompt: item.prompt,
+            };
+
+      const res = await fetch("/api/gemini/history/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const parsed = await readApiJson<{
+        asset?: { id?: string };
+        signedUrl?: string;
+      }>(res, locale);
+
+      if (!parsed.ok || !parsed.data) {
+        if (!silent) {
+          pushToast({
+            kind: "error",
+            title:
+              parsed.errorMessage ||
+              (locale === "vi"
+                ? "Không thể lưu file từ Gemini API về Studio."
+                : "Failed to archive Gemini file to Studio."),
+          });
+        }
+        return null;
+      }
+
+      const savedAssetId = parsed.data.asset?.id;
+      const savedSignedUrl = parsed.data.signedUrl;
+      if (!savedAssetId || !savedSignedUrl) return null;
+
+      setGeminiItems((prev) =>
+        prev.map((gItem) => {
+          if (gItem.itemId !== item.itemId) return gItem;
+          return {
+            ...gItem,
+            outputs: gItem.outputs.map((oItem) =>
+              oItem.index === out.index
+                ? {
+                    ...oItem,
+                    savedAssetId,
+                    savedSignedUrl,
+                    downloadUrl: savedSignedUrl.includes("/api/media/")
+                      ? `${savedSignedUrl}${savedSignedUrl.includes("?") ? "&" : "?"}download=1`
+                      : savedSignedUrl,
+                  }
+                : oItem
+            ),
+          };
+        })
+      );
+
+      if (!silent) {
+        pushToast({
+          kind: "success",
+          title:
+            locale === "vi"
+              ? "Đã lưu vĩnh viễn ảnh/video Gemini vào kho Studio!"
+              : "Archived Gemini media permanently to Studio storage!",
+        });
+      }
+      return { assetId: savedAssetId, signedUrl: savedSignedUrl };
+    } finally {
+      setImportingKeys((prev) => ({ ...prev, [key]: false }));
+    }
+  }
+
+  async function handleBatchArchiveGeminiPage() {
+    const pending: Array<{
+      item: GeminiCloudItemDTO;
+      out: GeminiCloudOutputDTO;
+    }> = [];
+    for (const item of pagedGeminiItems) {
+      for (const out of item.outputs) {
+        if (!out.savedAssetId && out.locator.kind !== "studio_asset") {
+          pending.push({ item, out });
+        }
+      }
+    }
+    if (pending.length === 0) {
+      pushToast({
+        kind: "info",
+        title:
+          locale === "vi"
+            ? "Tất cả ảnh/video Gemini trên trang này đã được lưu trong Studio."
+            : "All Gemini items on this page are already saved in Studio.",
+      });
+      return;
+    }
+
+    setGeminiBatchArchiving(true);
+    let okCount = 0;
+    try {
+      for (const entry of pending) {
+        const saved = await importGeminiOutputToStudio(
+          entry.item,
+          entry.out,
+          undefined,
+          true
+        );
+        if (saved) okCount += 1;
+      }
+      pushToast({
+        kind: okCount > 0 ? "success" : "error",
+        title:
+          locale === "vi"
+            ? `Đã lưu vĩnh viễn ${okCount}/${pending.length} file Gemini về Studio`
+            : `Archived ${okCount}/${pending.length} Gemini files to Studio`,
+      });
+    } finally {
+      setGeminiBatchArchiving(false);
+    }
+  }
+
+  async function handleUseGeminiImageAs(
+    item: GeminiCloudItemDTO,
+    out: GeminiCloudOutputDTO,
+    role: "face" | "outfit" | "video_frame"
+  ) {
+    const targetKind =
+      role === "face"
+        ? "face"
+        : role === "outfit"
+          ? "outfit"
+          : "generated_image";
+    const imported = await importGeminiOutputToStudio(item, out, targetKind);
+    if (!imported) return;
+
+    if (role === "face") {
+      const clearConflictingAtlasModel =
+        draft.modelRef?.ref.startsWith("atlas:model:");
+      updateDraft({
+        faceRef: {
+          ref: `asset:${imported.assetId}`,
+          label: `Gemini Face ${item.rawId.slice(-6)}`,
+          thumbUrl: imported.signedUrl,
+          fullInputUrl: imported.signedUrl,
+        },
+        identityLock: true,
+        ...(clearConflictingAtlasModel ? { modelRef: undefined } : {}),
+      });
+      router.push("/studio/image");
+      return;
+    }
+
+    if (role === "outfit") {
+      updateDraft({
+        outfitRefs: [
+          {
+            ref: `asset:${imported.assetId}`,
+            label: `Gemini Outfit ${item.rawId.slice(-6)}`,
+            thumbUrl: imported.signedUrl,
+            fullInputUrl: imported.signedUrl,
+          },
+        ],
+        outfitLock: true,
+      });
+      router.push("/studio/image");
+      return;
+    }
+
+    updateDraft({
+      videoFirstFrameAssetId: imported.assetId,
+      videoFirstFrameUrl: imported.signedUrl,
+      ...(item.aspectRatio ? { videoAspectRatio: item.aspectRatio } : {}),
+    });
+    router.push("/studio/video");
+  }
 
   const availableKlingSources = useMemo(() => {
     const map = new Map<string, string>();
@@ -596,8 +1062,8 @@ export default function HistoryPage() {
             <h1 className="text-2xl font-bold">{t.nav.history}</h1>
             <p className="mt-1 text-sm text-[var(--text-secondary)]">
               {locale === "vi"
-                ? "Quản lý toàn bộ tác vụ Studio (Gemini & Kling) và đồng bộ toàn bộ ảnh/video đã tạo từ tài khoản Kling API từ trước tới nay."
-                : "Inspect all Studio jobs and sync all historical images & videos ever generated on your Kling API account."}
+                ? "Quản lý toàn bộ tác vụ Studio và đồng bộ trực tiếp toàn bộ ảnh, video từ cả hai kho Gemini API & Kling API."
+                : "Inspect all Studio jobs and sync all images & videos directly from your Gemini API and Kling API accounts."}
             </p>
           </div>
           {activeTab === "studio" && selectedIds.length > 0 && (
@@ -629,6 +1095,26 @@ export default function HistoryPage() {
             {locale === "vi"
               ? `Lịch sử tác vụ Studio (${total})`
               : `Studio Job History (${total})`}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("gemini_cloud")}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition ${
+              activeTab === "gemini_cloud"
+                ? "bg-gradient-to-r from-sky-600 via-indigo-600 to-emerald-600 text-white shadow-sm"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Sparkles className="h-4 w-4" />
+            {locale === "vi"
+              ? "Toàn bộ Ảnh & Video từ Gemini API"
+              : "All Gemini API Images & Videos"}
+            {geminiSummary && (
+              <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold">
+                {geminiSummary.totalVideos + geminiSummary.totalImages}
+              </span>
+            )}
           </button>
 
           <button
@@ -996,6 +1482,636 @@ export default function HistoryPage() {
               </div>
             </div>
           </>
+        ) : activeTab === "gemini_cloud" ? (
+          /* ================= GEMINI API CLOUD MEDIA HISTORY TAB ================= */
+          <div className="space-y-5">
+            <div className="studio-card space-y-4 border border-sky-500/25 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-bold">
+                    <Sparkles className="h-4 w-4 text-sky-400" />
+                    {locale === "vi"
+                      ? "Kho dữ liệu Ảnh & Video trực tiếp từ Google Gemini API"
+                      : "Direct Google Gemini API Images & Videos Archive"}
+                  </div>
+                  <p className="max-w-3xl text-xs text-[var(--text-secondary)]">
+                    {locale === "vi"
+                      ? "Tự động lấy toàn bộ Ảnh & Video từ Gemini Files API (files.list — bao gồm video Gemini Omni 1.2 Flash / Veo, ảnh đã tải lên & xuất ra), khôi phục các phiên Gemini Interactions API đã lưu trên Google Cloud, đồng thời hợp nhất kho ảnh Gemini GenerateContent (gemini-3-pro-image) tại Studio. Lưu ý: File trên Gemini Files API tự hết hạn sau 48 giờ — hãy bấm “Lưu vĩnh viễn về Studio” để giữ bản gốc lâu dài."
+                      : "Fetches all images & videos from Google Gemini Files API (files.list, including Gemini Omni 1.2 Flash / Veo videos and cloud images), stored Gemini Interactions API sessions, and Studio's Gemini GenerateContent archive. Files on Gemini Files API expire after 48h — save items to Studio for permanent storage."}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={geminiLoading || geminiDeepScanning}
+                    onClick={() => void loadGeminiCloudHistory(false)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold hover:border-sky-500/40 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${geminiLoading ? "animate-spin" : ""}`}
+                    />
+                    {locale === "vi" ? "Làm mới nhanh" : "Quick Refresh"}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={geminiLoading || geminiDeepScanning}
+                    onClick={() => void loadGeminiCloudHistory(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-600 via-indigo-600 to-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-95 disabled:opacity-50"
+                  >
+                    {geminiDeepScanning ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <History className="h-3.5 w-3.5" />
+                    )}
+                    {locale === "vi"
+                      ? "Quét toàn bộ kho Gemini (Deep Scan)"
+                      : "Deep Scan All Gemini Media"}
+                  </button>
+
+                  {pagedGeminiItems.some((it) =>
+                    it.outputs.some(
+                      (o) => !o.savedAssetId && o.locator.kind !== "studio_asset"
+                    )
+                  ) && (
+                    <button
+                      type="button"
+                      disabled={geminiBatchArchiving}
+                      onClick={() => void handleBatchArchiveGeminiPage()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                    >
+                      {geminiBatchArchiving ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Archive className="h-3.5 w-3.5" />
+                      )}
+                      {locale === "vi"
+                        ? "Lưu tất cả trang này về Studio"
+                        : "Archive This Page to Studio"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Direct Lookup by Gemini File ID or Interaction ID */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!geminiLookupId.trim()) return;
+                  void loadGeminiCloudHistory(false, geminiLookupId.trim());
+                }}
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5"
+              >
+                <input
+                  value={geminiLookupId}
+                  onChange={(e) => setGeminiLookupId(e.target.value)}
+                  placeholder={
+                    locale === "vi"
+                      ? "Nhập trực tiếp Gemini File ID (files/abc-123) hoặc Interaction ID (v1_...) để lấy ảnh/video từ Google Cloud..."
+                      : "Paste a Gemini File ID (files/abc-123) or Interaction ID (v1_...) to fetch directly from Google Cloud..."
+                  }
+                  className="studio-input min-w-[240px] flex-1 px-3 py-1.5 text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    geminiLoading ||
+                    geminiDeepScanning ||
+                    !geminiLookupId.trim()
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                >
+                  <CloudDownload className="h-3.5 w-3.5" />
+                  {locale === "vi" ? "Lấy từ Gemini API" : "Fetch by Gemini ID"}
+                </button>
+              </form>
+
+              {/* Summary Metrics */}
+              {geminiSummary && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {locale === "vi"
+                        ? "Tổng mục Gemini"
+                        : "Total Gemini Items"}
+                    </div>
+                    <div className="mt-1 text-xl font-bold">
+                      {geminiSummary.totalItems}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      Files API: {geminiSummary.filesApiCount} · Interactions:{" "}
+                      {geminiSummary.interactionsCount} · Studio:{" "}
+                      {geminiSummary.studioArchiveCount}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {locale === "vi"
+                        ? "Tổng Ảnh Gemini"
+                        : "Total Gemini Images"}
+                    </div>
+                    <div className="mt-1 text-xl font-bold text-sky-400">
+                      {geminiSummary.totalImages}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      Gemini 3 Pro Image · Nano Banana · Files API
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {locale === "vi"
+                        ? "Tổng Video Gemini"
+                        : "Total Gemini Videos"}
+                    </div>
+                    <div className="mt-1 text-xl font-bold text-emerald-400">
+                      {geminiSummary.totalVideos}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      Gemini Omni 1.2 Flash · Veo · Files API
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {locale === "vi"
+                        ? "Hoàn tất / Đang chạy / Lỗi"
+                        : "Done / Active / Failed"}
+                    </div>
+                    <div className="mt-1 text-xl font-bold text-emerald-400">
+                      {geminiSummary.completedItems}
+                      <span className="mx-1 text-sm text-[var(--text-secondary)]">
+                        /
+                      </span>
+                      <span className="text-base text-amber-400">
+                        {geminiSummary.processingItems}
+                      </span>
+                      <span className="mx-1 text-sm text-[var(--text-secondary)]">
+                        /
+                      </span>
+                      <span className="text-base text-rose-400">
+                        {geminiSummary.failedItems}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      {locale === "vi"
+                        ? `Đã truy vấn ${geminiSummary.pagesQueried} lượt Gemini API`
+                        : `${geminiSummary.pagesQueried} Gemini API calls queried`}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Gemini Filters */}
+            <div className="studio-card grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+              <select
+                value={geminiKindFilter}
+                onChange={(e) => {
+                  setGeminiKindFilter(
+                    e.target.value as "all" | "video" | "image"
+                  );
+                  setGeminiPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="all">
+                  {locale === "vi"
+                    ? "Tất cả Ảnh & Video"
+                    : "All Images & Videos"}
+                </option>
+                <option value="image">
+                  {locale === "vi" ? "Chỉ Ảnh" : "Images Only"}
+                </option>
+                <option value="video">
+                  {locale === "vi" ? "Chỉ Video" : "Videos Only"}
+                </option>
+              </select>
+
+              <select
+                value={geminiStatusFilter}
+                onChange={(e) => {
+                  setGeminiStatusFilter(e.target.value);
+                  setGeminiPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="all">
+                  {locale === "vi" ? "Tất cả trạng thái" : "All statuses"}
+                </option>
+                <option value="completed">
+                  {locale === "vi" ? "Hoàn tất (Active / Completed)" : "Completed"}
+                </option>
+                <option value="processing">
+                  {locale === "vi"
+                    ? "Đang xử lý (Processing)"
+                    : "Processing"}
+                </option>
+                <option value="failed">
+                  {locale === "vi" ? "Thất bại (Failed)" : "Failed"}
+                </option>
+              </select>
+
+              <select
+                value={geminiSourceFilter}
+                onChange={(e) => {
+                  setGeminiSourceFilter(e.target.value);
+                  setGeminiPage(1);
+                }}
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="all">
+                  {locale === "vi"
+                    ? "Tất cả nguồn Gemini"
+                    : "All Gemini sources"}
+                </option>
+                <option value="files_api">
+                  {locale === "vi"
+                    ? "Gemini Files API (Google Cloud)"
+                    : "Gemini Files API (Google Cloud)"}
+                </option>
+                <option value="interactions_api">
+                  {locale === "vi"
+                    ? "Gemini Interactions API (Google Cloud)"
+                    : "Gemini Interactions API (Google Cloud)"}
+                </option>
+                <option value="studio_archive">
+                  {locale === "vi"
+                    ? "Gemini GenerateContent (Đã lưu tại Studio)"
+                    : "Gemini GenerateContent (Studio Archive)"}
+                </option>
+              </select>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <input
+                  value={geminiSearch}
+                  onChange={(e) => {
+                    setGeminiSearch(e.target.value);
+                    setGeminiPage(1);
+                  }}
+                  placeholder={
+                    locale === "vi"
+                      ? "Tìm File ID, Interaction ID, tên file, prompt, model..."
+                      : "Search File ID, Interaction ID, name, prompt, model..."
+                  }
+                  className="studio-input w-full pl-8 pr-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            {geminiError && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200">
+                {geminiError}
+              </div>
+            )}
+
+            {geminiLoading ||
+            (geminiDeepScanning && geminiItems.length === 0) ? (
+              <div className="space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="studio-card h-44 animate-pulse" />
+                ))}
+              </div>
+            ) : pagedGeminiItems.length === 0 ? (
+              <div className="studio-card space-y-2 p-10 text-center text-xs text-[var(--text-secondary)]">
+                <p>
+                  {locale === "vi"
+                    ? "Chưa tìm thấy ảnh hoặc video Gemini nào khớp bộ lọc hiện tại."
+                    : "No Gemini images or videos matched the current filter."}
+                </p>
+                {!geminiSummary?.deepScan && (
+                  <button
+                    type="button"
+                    onClick={() => void loadGeminiCloudHistory(true)}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white"
+                  >
+                    <History className="h-3.5 w-3.5" />
+                    {locale === "vi"
+                      ? "Thử Quét toàn bộ kho Gemini (Deep Scan)"
+                      : "Try Gemini Deep Scan"}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {pagedGeminiItems.map((item) => {
+                  const statusColor =
+                    item.status === "completed"
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : item.status === "failed"
+                        ? "bg-rose-500/15 text-rose-300"
+                        : "bg-amber-500/15 text-amber-300";
+                  const formattedSize = formatByteSize(item.sizeBytes);
+
+                  return (
+                    <div
+                      key={item.itemId}
+                      className="studio-card space-y-3 p-4"
+                    >
+                      {/* Header */}
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                item.mediaKind === "video"
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : "bg-sky-500/20 text-sky-300"
+                              }`}
+                            >
+                              {item.mediaKind}
+                            </span>
+
+                            <span className="font-semibold">
+                              {item.sourceLabel}
+                            </span>
+
+                            {item.modelName && (
+                              <span className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px]">
+                                {item.modelName}
+                              </span>
+                            )}
+
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusColor}`}
+                            >
+                              {item.status}
+                            </span>
+
+                            {typeof item.durationSeconds === "number" &&
+                              item.durationSeconds > 0 && (
+                                <span className="rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                                  {item.durationSeconds}s
+                                </span>
+                              )}
+
+                            {formattedSize && (
+                              <span className="rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                                {formattedSize}
+                              </span>
+                            )}
+
+                            {item.studioJobId && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                <CheckCircle2 className="h-3 w-3" />
+                                {locale === "vi"
+                                  ? "Đồng bộ với Studio"
+                                  : "Linked in Studio"}
+                              </span>
+                            )}
+                          </div>
+
+                          {item.displayName &&
+                            item.displayName !== item.prompt && (
+                              <p className="text-xs font-medium text-[var(--text-primary)]">
+                                {item.displayName}
+                              </p>
+                            )}
+
+                          {item.prompt && (
+                            <p className="line-clamp-2 text-xs text-[var(--text-secondary)]">
+                              {item.prompt}
+                            </p>
+                          )}
+
+                          {item.expirationTime && (
+                            <p className="text-[11px] text-amber-300/90">
+                              {locale === "vi"
+                                ? `Hết hạn trên Gemini Cloud: ${new Date(item.expirationTime).toLocaleString()} (Hãy lưu về Studio nếu cần giữ vĩnh viễn)`
+                                : `Expires on Gemini Cloud: ${new Date(item.expirationTime).toLocaleString()}`}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(item.rawId);
+                              pushToast({
+                                kind: "info",
+                                title:
+                                  locale === "vi"
+                                    ? `Đã copy Gemini ID: ${item.rawId}`
+                                    : `Copied Gemini ID: ${item.rawId}`,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 font-mono hover:bg-[var(--bg-elevated)]"
+                            title="Copy Gemini Resource ID"
+                          >
+                            <Copy className="h-3 w-3" />
+                            {item.rawId.length > 18
+                              ? `${item.rawId.slice(0, 8)}…${item.rawId.slice(-8)}`
+                              : item.rawId}
+                          </button>
+
+                          {item.createdAtMs > 0 && (
+                            <span>
+                              {new Date(item.createdAt).toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {item.status === "failed" && item.statusMessage && (
+                        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-200">
+                          {item.statusMessage}
+                        </div>
+                      )}
+
+                      {/* Media Grid */}
+                      {item.outputs.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-xs text-[var(--text-secondary)]">
+                          {item.status === "processing"
+                            ? locale === "vi"
+                              ? "File đang được xử lý trên máy chủ Google Gemini..."
+                              : "Media is still processing on Google Gemini servers..."
+                            : locale === "vi"
+                              ? "Mục này không còn dữ liệu media khả dụng trên Gemini Cloud."
+                              : "No media output available for this Gemini entry."}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          {item.outputs.map((out) => {
+                            const mediaSrc =
+                              out.savedSignedUrl || out.proxyUrl;
+                            const defaultImportKey = `gemini:${item.itemId}:${out.index}:default`;
+                            const isImporting = Boolean(
+                              importingKeys[defaultImportKey]
+                            );
+                            const isAlreadyInStudio =
+                              Boolean(out.savedAssetId) ||
+                              out.locator.kind === "studio_asset";
+
+                            return (
+                              <div
+                                key={`${item.itemId}-${out.id}-${out.index}`}
+                                className="flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs"
+                              >
+                                <div>
+                                  {out.type === "video" ? (
+                                    <video
+                                      src={mediaSrc}
+                                      controls
+                                      playsInline
+                                      preload="metadata"
+                                      className="aspect-video w-full rounded-lg bg-black object-contain"
+                                    />
+                                  ) : (
+                                    <img
+                                      src={mediaSrc}
+                                      alt={`Gemini ${item.rawId}`}
+                                      loading="lazy"
+                                      className="aspect-[3/4] max-h-80 w-full rounded-lg bg-black/30 object-contain"
+                                    />
+                                  )}
+                                </div>
+
+                                <div className="mt-2.5 space-y-1.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    {out.downloadUrl && (
+                                      <a
+                                        href={out.downloadUrl}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--bg-surface)]"
+                                      >
+                                        <Download className="h-3 w-3" />
+                                        {locale === "vi"
+                                          ? "Tải về"
+                                          : "Download"}
+                                      </a>
+                                    )}
+
+                                    {isAlreadyInStudio ? (
+                                      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                                        <CheckCircle2 className="h-3 w-3" />
+                                        {locale === "vi"
+                                          ? "Đã lưu Studio"
+                                          : "Saved in Studio"}
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={isImporting}
+                                        onClick={() =>
+                                          void importGeminiOutputToStudio(
+                                            item,
+                                            out
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                                      >
+                                        {isImporting ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <Archive className="h-3 w-3" />
+                                        )}
+                                        {locale === "vi"
+                                          ? "Lưu vĩnh viễn về Studio"
+                                          : "Save to Studio"}
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  {out.type === "image" && (
+                                    <div className="flex flex-wrap gap-1 border-t border-[var(--border-subtle)] pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleUseGeminiImageAs(
+                                            item,
+                                            out,
+                                            "face"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[10px] hover:bg-[var(--bg-surface)]"
+                                      >
+                                        <UserCheck className="h-3 w-3 text-sky-400" />
+                                        {locale === "vi"
+                                          ? "Khuôn mặt 1:1"
+                                          : "1:1 Face"}
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleUseGeminiImageAs(
+                                            item,
+                                            out,
+                                            "outfit"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[10px] hover:bg-[var(--bg-surface)]"
+                                      >
+                                        <Shirt className="h-3 w-3 text-fuchsia-400" />
+                                        {locale === "vi"
+                                          ? "Trang phục 1:1"
+                                          : "1:1 Outfit"}
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleUseGeminiImageAs(
+                                            item,
+                                            out,
+                                            "video_frame"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md bg-indigo-600/20 px-2 py-1 text-[10px] font-semibold text-indigo-300 hover:bg-indigo-600/30"
+                                      >
+                                        <Video className="h-3 w-3" />
+                                        {locale === "vi"
+                                          ? "Tạo Video"
+                                          : "Make Video"}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Gemini Cloud Pagination */}
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[var(--text-secondary)]">
+                {filteredGeminiItems.length}{" "}
+                {locale === "vi" ? "mục Gemini" : "Gemini items"} ·{" "}
+                {Math.min(geminiPage, totalGeminiPages)}/{totalGeminiPages}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={geminiPage <= 1}
+                  onClick={() => setGeminiPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  {t.common.prev}
+                </button>
+                <button
+                  type="button"
+                  disabled={geminiPage >= totalGeminiPages}
+                  onClick={() =>
+                    setGeminiPage((p) => Math.min(totalGeminiPages, p + 1))
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 disabled:opacity-40"
+                >
+                  {t.common.next}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
           /* ================= KLING API ALL-TIME CLOUD HISTORY TAB ================= */
           <div className="space-y-5">

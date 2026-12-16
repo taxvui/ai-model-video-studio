@@ -9,6 +9,12 @@ export const KLING_MEDIA_HOST_SUFFIXES = [
   "ksyun.com",
 ] as const;
 
+export const GEMINI_MEDIA_HOST_SUFFIXES = [
+  "googleapis.com",
+  "googleusercontent.com",
+  "gvt1.com",
+] as const;
+
 const DEFAULT_ALLOWED_MEDIA_SUFFIXES = [
   ...KLING_MEDIA_HOST_SUFFIXES,
   "ai-portrait-gallery.pages.dev",
@@ -23,6 +29,43 @@ export function isAllowedKlingCdnUrl(rawUrl: string): boolean {
     const parsed = validateSafeOutboundUrl(rawUrl);
     const host = parsed.hostname.toLowerCase();
     return KLING_MEDIA_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedGeminiDownloadUrl(
+  rawUrl: string,
+  configuredBaseUrl?: string
+): boolean {
+  try {
+    const extraHosts: string[] = [...GEMINI_MEDIA_HOST_SUFFIXES];
+    let allowHttpInDev = false;
+    if (configuredBaseUrl) {
+      try {
+        const baseParsed = new URL(configuredBaseUrl);
+        if (baseParsed.hostname) {
+          extraHosts.push(baseParsed.hostname.toLowerCase());
+        }
+        if (
+          baseParsed.protocol === "http:" &&
+          (baseParsed.hostname === "localhost" || baseParsed.hostname === "127.0.0.1")
+        ) {
+          allowHttpInDev = true;
+        }
+      } catch {
+        // ignore invalid base url override
+      }
+    }
+    const parsed = validateSafeOutboundUrl(rawUrl, {
+      extraAllowedHosts: extraHosts,
+      allowHttpInDev,
+      isDevelopment: allowHttpInDev,
+    });
+    const host = parsed.hostname.toLowerCase();
+    return extraHosts.some(
       (suffix) => host === suffix || host.endsWith(`.${suffix}`)
     );
   } catch {
