@@ -4,6 +4,11 @@ import { apiError, withAuth } from "@/lib/api/http";
 import { resolveGeminiModelRouting } from "@/lib/capabilities/matrix";
 import type { UserAssetRecord } from "@/lib/db/types";
 import {
+  extractInlineAssetDataUrl,
+  isZeroDbEphemeralServerless,
+  toRelativeBrowserMediaUrl,
+} from "@/lib/media/serverless-inline";
+import {
   extractGeminiFileId,
   type GeminiCloudHistoryItem,
   type GeminiCloudHistorySummary,
@@ -456,11 +461,14 @@ export async function GET(req: Request) {
   });
 
   // Enrich each output with authenticated proxyUrl, downloadUrl, savedAssetId, and savedSignedUrl
+  const preferInlineDataUrl = isZeroDbEphemeralServerless(ctx);
   const signedUrlCache = new Map<string, Promise<string>>();
   const getCachedSignedUrl = (storageKey: string) => {
     let p = signedUrlCache.get(storageKey);
     if (!p) {
-      p = storage.getSignedReadUrl(storageKey, 3600);
+      p = storage
+        .getSignedReadUrl(storageKey, 3600)
+        .then((u) => toRelativeBrowserMediaUrl(u) ?? u);
       signedUrlCache.set(storageKey, p);
     }
     return p;
@@ -506,14 +514,20 @@ export async function GET(req: Request) {
             )}`;
           }
 
+          const inlineDataUrl =
+            preferInlineDataUrl && matchedAsset
+              ? extractInlineAssetDataUrl(matchedAsset)
+              : null;
           const savedSignedUrl = matchedAsset
-            ? await getCachedSignedUrl(matchedAsset.storageKey)
+            ? inlineDataUrl ?? (await getCachedSignedUrl(matchedAsset.storageKey))
             : null;
           const effectiveProxyUrl = proxyUrl || savedSignedUrl || "";
           const downloadUrl = savedSignedUrl
-            ? savedSignedUrl.includes("/api/media/")
-              ? `${savedSignedUrl}${savedSignedUrl.includes("?") ? "&" : "?"}download=1`
-              : savedSignedUrl
+            ? savedSignedUrl.startsWith("data:")
+              ? `${savedSignedUrl}#download=1`
+              : savedSignedUrl.includes("/api/media/")
+                ? `${savedSignedUrl}${savedSignedUrl.includes("?") ? "&" : "?"}download=1`
+                : savedSignedUrl
             : effectiveProxyUrl
               ? `${effectiveProxyUrl}${effectiveProxyUrl.includes("?") ? "&" : "?"}download=1`
               : "";

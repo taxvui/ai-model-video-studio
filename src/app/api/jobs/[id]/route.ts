@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { apiError, withAuth } from "@/lib/api/http";
 import { JobService } from "@/lib/jobs/job-service";
+import {
+  extractInlineAssetDataUrl,
+  isZeroDbEphemeralServerless,
+  toRelativeBrowserMediaUrl,
+} from "@/lib/media/serverless-inline";
 import { isEphemeralServerlessEnvironment } from "@/lib/platform/env";
 
 export const maxDuration = 60;
@@ -46,6 +51,7 @@ export async function GET(
 
   const ephemeralLocalStorage =
     storage.name === "local-fs" && isEphemeralServerlessEnvironment();
+  const preferInlineDataUrl = isZeroDbEphemeralServerless(ctx);
 
   const items = await Promise.all(
     latest.items.map(async (item) => {
@@ -53,13 +59,23 @@ export async function GET(
       if (item.outputAssetId) {
         const asset = await db.getUserAssetById(item.outputAssetId, user.id);
         if (asset) {
-          if (ephemeralLocalStorage && item.providerResultUrl?.startsWith("https://")) {
+          const inlineDataUrl = extractInlineAssetDataUrl(asset);
+          if (preferInlineDataUrl && inlineDataUrl) {
+            signedUrl = inlineDataUrl;
+          } else if (
+            ephemeralLocalStorage &&
+            item.providerResultUrl?.startsWith("https://")
+          ) {
             const existsLocally = await storage.getObject(asset.storageKey);
             signedUrl = existsLocally
-              ? await storage.getSignedReadUrl(asset.storageKey, 3600)
+              ? toRelativeBrowserMediaUrl(
+                  await storage.getSignedReadUrl(asset.storageKey, 3600)
+                )
               : `/api/kling/media-proxy?url=${encodeURIComponent(item.providerResultUrl)}`;
           } else {
-            signedUrl = await storage.getSignedReadUrl(asset.storageKey, 3600);
+            signedUrl = toRelativeBrowserMediaUrl(
+              await storage.getSignedReadUrl(asset.storageKey, 3600)
+            );
           }
         }
       }
@@ -87,7 +103,10 @@ export async function GET(
       durationSeconds: mv.durationSeconds,
       width: mv.width,
       height: mv.height,
-      signedUrl: await storage.getSignedReadUrl(mv.storageKey, 3600),
+      signedUrl:
+        toRelativeBrowserMediaUrl(
+          await storage.getSignedReadUrl(mv.storageKey, 3600)
+        ) ?? "",
     }))
   );
 

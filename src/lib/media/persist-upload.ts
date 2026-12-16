@@ -3,7 +3,12 @@ import { z } from "zod";
 import { apiError } from "@/lib/api/http";
 import type { DatabaseProvider, UserAssetRecord } from "@/lib/db/types";
 import { parseImageMetadata } from "@/lib/media/image-metadata";
-import { sha256Hex } from "@/lib/security/crypto";
+import {
+  extractInlineAssetDataUrl,
+  shouldEmbedInlineServerlessMedia,
+  toRelativeBrowserMediaUrl,
+} from "@/lib/media/serverless-inline";
+import { bytesToBase64, sha256Hex } from "@/lib/security/crypto";
 import type { StorageProvider } from "@/lib/storage/types";
 
 export const UploadKindEnum = z.enum([
@@ -45,6 +50,7 @@ export interface PersistValidatedUploadParams {
 
 export interface PersistedUploadAsset extends UserAssetRecord {
   signedUrl: string;
+  inlineDataUrl?: string | null;
 }
 
 export async function persistValidatedImageUpload(
@@ -67,8 +73,14 @@ export async function persistValidatedImageUpload(
   if (deterministicAssetId) {
     const existing = await db.getUserAssetById(deterministicAssetId, userId);
     if (existing) {
-      const signedUrl = await storage.getSignedReadUrl(existing.storageKey, 3600);
-      const asset: PersistedUploadAsset = { ...existing, signedUrl };
+      const rawSigned = await storage.getSignedReadUrl(existing.storageKey, 3600);
+      const signedUrl = toRelativeBrowserMediaUrl(rawSigned) ?? rawSigned;
+      const inlineDataUrl = extractInlineAssetDataUrl(existing);
+      const asset: PersistedUploadAsset = {
+        ...existing,
+        signedUrl,
+        ...(inlineDataUrl ? { inlineDataUrl } : {}),
+      };
       return NextResponse.json({ asset, deduplicated: true }, { status: 200 });
     }
   }
@@ -134,6 +146,12 @@ export async function persistValidatedImageUpload(
     (originalName ?? "").trim().slice(0, 80) ||
     `${kind}-${assetId.slice(0, 6)}`;
 
+  const embedInline = shouldEmbedInlineServerlessMedia(
+    storage.name,
+    bytes.byteLength
+  );
+  const inlineBase64 = embedInline ? bytesToBase64(bytes) : undefined;
+
   let record: UserAssetRecord;
   try {
     record = await db.createUserAsset({
@@ -150,6 +168,7 @@ export async function persistValidatedImageUpload(
       metadata: {
         originalName: (originalName || label || safeLabel).slice(0, 120),
         aspectRatioLabel: meta.aspectRatioLabel ?? null,
+        ...(inlineBase64 ? { inlineBase64 } : {}),
       },
     });
   } catch (err) {
@@ -157,7 +176,8 @@ export async function persistValidatedImageUpload(
     if (deterministicAssetId) {
       const raced = await db.getUserAssetById(deterministicAssetId, userId);
       if (raced) {
-        const signedUrl = await storage.getSignedReadUrl(raced.storageKey, 3600);
+        const rawSigned = await storage.getSignedReadUrl(raced.storageKey, 3600);
+        const signedUrl = toRelativeBrowserMediaUrl(rawSigned) ?? rawSigned;
         return NextResponse.json(
           { asset: { ...raced, signedUrl }, deduplicated: true },
           { status: 200 }
@@ -170,7 +190,15 @@ export async function persistValidatedImageUpload(
     throw err;
   }
 
-  const signedUrl = await storage.getSignedReadUrl(storageKey, 3600);
-  const asset: PersistedUploadAsset = { ...record, signedUrl };
+  const rawSigned = await storage.getSignedReadUrl(storageKey, 3600);
+  const signedUrl = toRelativeBrowserMediaUrl(rawSigned) ?? rawSigned;
+  const inlineDataUrl = inlineBase64
+    ? `data:${meta.mimeType};base64,${inlineBase64}`
+    : null;
+  const asset: PersistedUploadAsset = {
+    ...record,
+    signedUrl,
+    ...(inlineDataUrl ? { inlineDataUrl } : {}),
+  };
   return NextResponse.json({ asset, deduplicated: false }, { status: 201 });
 }

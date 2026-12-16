@@ -3,6 +3,13 @@ import { z } from "zod";
 import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
 import { JobService } from "@/lib/jobs/job-service";
 import { parseAtlasReference } from "@/lib/media/atlas-urls";
+import {
+  extractInlineAssetDataUrl,
+  InlineAssetPayloadSchema,
+  isZeroDbEphemeralServerless,
+  rehydrateInlineAssetsIfMissing,
+  toRelativeBrowserMediaUrl,
+} from "@/lib/media/serverless-inline";
 import { scheduleBackground } from "@/lib/platform/env";
 import {
   composeCharacterSeriesPrompts,
@@ -90,6 +97,7 @@ const CreateImageJobSchema = z.object({
     )
     .max(10)
     .optional(),
+  inlineAssets: z.record(z.string(), InlineAssetPayloadSchema).optional(),
 });
 
 export async function POST(req: Request) {
@@ -114,6 +122,16 @@ export async function POST(req: Request) {
 
   const data = parsed.data;
   const model = data.model || ctx.env.geminiImageModel;
+
+  if (data.inlineAssets) {
+    await rehydrateInlineAssetsIfMissing({
+      db,
+      storage,
+      userId: user.id,
+      inlineAssets: data.inlineAssets,
+      maxUploadSizeMb: ctx.env.maxUploadSizeMb,
+    });
+  }
 
   // Hydrate CharacterProfile references if selected
   let characterInput = data.character;
@@ -296,8 +314,44 @@ export async function POST(req: Request) {
       },
     });
 
+    const runSynchronously = isZeroDbEphemeralServerless(ctx);
+
     if (!created.deduplicated) {
-      await scheduleBackground(() => service.processImageJob(created.job.id));
+      if (runSynchronously) {
+        await service.processImageJob(created.job.id);
+      } else {
+        await scheduleBackground(() => service.processImageJob(created.job.id));
+      }
+    }
+
+    if (runSynchronously) {
+      const latest = (await db.getJobById(created.job.id, user.id)) ?? created;
+      const enrichedItems = await Promise.all(
+        latest.items.map(async (item) => {
+          let signedUrl: string | null = null;
+          if (item.outputAssetId) {
+            const asset = await db.getUserAssetById(item.outputAssetId, user.id);
+            if (asset) {
+              signedUrl =
+                extractInlineAssetDataUrl(asset) ??
+                toRelativeBrowserMediaUrl(
+                  await storage.getSignedReadUrl(asset.storageKey, 3600)
+                );
+            }
+          }
+          return { ...item, signedUrl };
+        })
+      );
+
+      return NextResponse.json(
+        {
+          job: latest.job,
+          items: enrichedItems,
+          deduplicated: created.deduplicated,
+          warnings: composed.warnings,
+        },
+        { status: 200 }
+      );
     }
 
     return NextResponse.json(

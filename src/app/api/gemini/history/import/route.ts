@@ -8,11 +8,17 @@ import {
 } from "@/lib/media/image-metadata";
 import { faststartMp4, inspectMp4Buffer } from "@/lib/media/mp4-concat";
 import {
+  extractInlineAssetDataUrl,
+  isZeroDbEphemeralServerless,
+  shouldEmbedInlineServerlessMedia,
+  toRelativeBrowserMediaUrl,
+} from "@/lib/media/serverless-inline";
+import {
   extractGeminiFileId,
   GeminiMediaHistoryService,
   isValidGeminiInteractionId,
 } from "@/lib/providers/image/gemini-history";
-import { sha256Hex } from "@/lib/security/crypto";
+import { bytesToBase64, sha256Hex } from "@/lib/security/crypto";
 
 const ImportGeminiMediaSchema = z.object({
   source: z.enum(["file", "interaction"]),
@@ -96,10 +102,15 @@ export async function POST(req: Request) {
   });
 
   if (alreadySaved) {
-    const signedUrl = await storage.getSignedReadUrl(
+    const inlineUrl = isZeroDbEphemeralServerless(ctx)
+      ? extractInlineAssetDataUrl(alreadySaved)
+      : null;
+    const rawSigned = await storage.getSignedReadUrl(
       alreadySaved.storageKey,
       3600
     );
+    const signedUrl =
+      inlineUrl ?? toRelativeBrowserMediaUrl(rawSigned) ?? rawSigned;
     return NextResponse.json({
       asset: alreadySaved,
       signedUrl,
@@ -198,7 +209,8 @@ export async function POST(req: Request) {
       },
     });
 
-    const signedUrl = await storage.getSignedReadUrl(storageKey, 3600);
+    const rawSigned = await storage.getSignedReadUrl(storageKey, 3600);
+    const signedUrl = toRelativeBrowserMediaUrl(rawSigned) ?? rawSigned;
     return NextResponse.json(
       {
         asset: created,
@@ -235,6 +247,11 @@ export async function POST(req: Request) {
   });
 
   const sha256 = await sha256Hex(rawBytes);
+  const embedInline = shouldEmbedInlineServerlessMedia(
+    storage.name,
+    rawBytes.byteLength
+  );
+  const inlineBase64 = embedInline ? bytesToBase64(rawBytes) : undefined;
   const label =
     input.label?.trim() ||
     `Gemini Image ${baseRefId.slice(-8)} #${input.outputIndex + 1}`;
@@ -259,10 +276,17 @@ export async function POST(req: Request) {
       aspectRatioLabel: imgMeta.aspectRatioLabel ?? null,
       model: input.modelName ?? downloaded.modelName ?? null,
       prompt: input.prompt ?? downloaded.prompt ?? null,
+      ...(inlineBase64 ? { inlineBase64 } : {}),
     },
   });
 
-  const signedUrl = await storage.getSignedReadUrl(storageKey, 3600);
+  const inlineUrl =
+    isZeroDbEphemeralServerless(ctx) && inlineBase64
+      ? `data:${imgMeta.mimeType};base64,${inlineBase64}`
+      : null;
+  const rawSigned = await storage.getSignedReadUrl(storageKey, 3600);
+  const signedUrl =
+    inlineUrl ?? toRelativeBrowserMediaUrl(rawSigned) ?? rawSigned;
   return NextResponse.json(
     {
       asset: created,

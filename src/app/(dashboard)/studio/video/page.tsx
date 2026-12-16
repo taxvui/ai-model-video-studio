@@ -46,6 +46,10 @@ import {
   type VideoMode,
   type VideoResolution,
 } from "@/lib/capabilities/matrix";
+import {
+  collectVaultInlineAssets,
+  listVaultAssets,
+} from "@/lib/client/local-history-vault";
 import { readApiJson, uploadStudioAsset } from "@/lib/client/upload-asset";
 
 interface AssetChoice {
@@ -172,7 +176,7 @@ export default function VideoStudioPage() {
   const cap = getVideoModelCapability(model);
 
   const loadFrames = useCallback(async () => {
-    const [genRes, upRes, cropRes] = await Promise.all([
+    const [genRes, upRes, cropRes, vaultAssets] = await Promise.all([
       fetch("/api/uploads?kind=generated_image").then((r) =>
         r.ok ? r.json() : { items: [] }
       ),
@@ -182,17 +186,39 @@ export default function VideoStudioPage() {
       fetch("/api/uploads?kind=cropped_frame").then((r) =>
         r.ok ? r.json() : { items: [] }
       ),
+      listVaultAssets(user?.id, [
+        "cropped_frame",
+        "generated_image",
+        "model",
+      ]),
     ]);
-    const list: AssetChoice[] = [
+    const serverList: AssetChoice[] = [
       ...(cropRes.items ?? []),
       ...(genRes.items ?? []),
       ...(upRes.items ?? []),
     ];
+    const seenIds = new Set(serverList.map((a) => a.id));
+    const vaultChoices: AssetChoice[] = vaultAssets
+      .filter((va) => !seenIds.has(va.id))
+      .map((va) => ({
+        id: va.id,
+        label: va.label,
+        mimeType: va.mimeType,
+        signedUrl: va.dataUrl,
+        width: va.width,
+        height: va.height,
+        metadata: {
+          ...(va.aspectRatioLabel
+            ? { aspectRatioLabel: va.aspectRatioLabel }
+            : {}),
+        },
+      }));
+    const list: AssetChoice[] = [...serverList, ...vaultChoices];
     setAvailableFrames(list);
     if (!firstFrameId && list.length > 0) {
       setFirstFrameId(list[0].id);
     }
-  }, [firstFrameId]);
+  }, [firstFrameId, user?.id]);
 
   useEffect(() => {
     if (user) void loadFrames();
@@ -590,6 +616,14 @@ export default function VideoStudioPage() {
             }))
           : undefined;
 
+      const inlineAssets = await collectVaultInlineAssets(user?.id, [
+        resolvedFirstFrameId,
+        resolvedLastFrameId,
+        resolvedSecondImgId,
+        ...resolvedMiddleIds,
+        ...(omniRefsPayload?.map((r) => r.ref) ?? []),
+      ]);
+
       const res = await fetch("/api/jobs/video", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -611,6 +645,7 @@ export default function VideoStudioPage() {
             omniRefsPayload && omniRefsPayload.length > 0
               ? omniRefsPayload
               : undefined,
+          ...(inlineAssets ? { inlineAssets } : {}),
           effectScenes:
             mode === "effects" || combineEffectsWithModel
               ? selectedEffects

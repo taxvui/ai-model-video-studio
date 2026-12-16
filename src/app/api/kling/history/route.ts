@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { UserAssetRecord } from "@/lib/db/types";
+import { toRelativeBrowserMediaUrl } from "@/lib/media/serverless-inline";
 import { KlingVideoProvider } from "@/lib/providers/video/kling-video-provider";
 
 const QuerySchema = z.object({
@@ -131,7 +132,9 @@ export async function GET(req: Request) {
   const getCachedSignedUrl = (storageKey: string) => {
     let p = signedUrlCache.get(storageKey);
     if (!p) {
-      p = storage.getSignedReadUrl(storageKey, 3600);
+      p = storage
+        .getSignedReadUrl(storageKey, 3600)
+        .then((u) => toRelativeBrowserMediaUrl(u) ?? u);
       signedUrlCache.set(storageKey, p);
     }
     return p;

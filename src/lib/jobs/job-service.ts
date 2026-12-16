@@ -28,6 +28,10 @@ import {
   faststartMp4,
   inspectMp4Buffer,
 } from "@/lib/media/mp4-concat";
+import {
+  extractInlineAssetBytes,
+  shouldEmbedInlineServerlessMedia,
+} from "@/lib/media/serverless-inline";
 import type { RuntimeContext } from "@/lib/platform/env";
 import { GeminiImageProvider } from "@/lib/providers/image/gemini-image-provider";
 import type { ImageProvider, ImageReferencePayload } from "@/lib/providers/image/types";
@@ -149,10 +153,22 @@ export class JobService {
         throw new Error(`Referenced user asset not found or unauthorized: ${assetId}`);
       }
       const obj = await this.storage.getObject(asset.storageKey);
-      if (!obj) {
+      let bytes: Uint8Array | null = obj ? await readStreamToBytes(obj.body) : null;
+      if (!bytes) {
+        bytes = extractInlineAssetBytes(asset);
+        if (bytes) {
+          await this.storage
+            .putObject({
+              key: asset.storageKey,
+              body: bytes,
+              contentType: asset.mimeType,
+            })
+            .catch(() => undefined);
+        }
+      }
+      if (!bytes) {
         throw new Error(`Storage object missing for asset ${assetId}`);
       }
-      const bytes = await readStreamToBytes(obj.body);
       return {
         bytes,
         mimeType: asset.mimeType,
@@ -514,6 +530,13 @@ export class JobService {
                 contentType: result.mimeType,
               });
 
+              const embedInline = shouldEmbedInlineServerlessMedia(
+                this.storage.name,
+                result.bytes.byteLength,
+                this.ctx.runtime === "cloudflare-workers" &&
+                  !this.ctx.bindings.STORAGE_BUCKET
+              );
+
               await this.db.createUserAsset({
                 id: assetId,
                 userId: job.userId,
@@ -530,6 +553,9 @@ export class JobService {
                   model: job.model,
                   requestedResolution: job.requestedResolution,
                   interactionId: result.interactionId ?? null,
+                  ...(embedInline
+                    ? { inlineBase64: bytesToBase64(result.bytes) }
+                    : {}),
                 },
               });
 
@@ -983,6 +1009,13 @@ export class JobService {
         if (bytes.byteLength > 0 && bytes.byteLength <= 10 * 1024 * 1024) {
           return bytesToBase64(bytes);
         }
+      }
+      const fallbackAsset = await this.db.getUserAssetByStorageKey(storageKey);
+      if (
+        typeof fallbackAsset?.metadata?.inlineBase64 === "string" &&
+        fallbackAsset.metadata.inlineBase64.length > 16
+      ) {
+        return fallbackAsset.metadata.inlineBase64;
       }
     }
     return this.storage.getExternalProviderReadUrl(storageKey, 1800);

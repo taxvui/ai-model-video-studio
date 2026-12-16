@@ -29,6 +29,13 @@ import {
   type MergedFullVideoItem,
 } from "@/components/studio/StoryreelPlayer";
 import { getKlingEffectsCatalogStats } from "@/lib/capabilities/kling-effects";
+import {
+  buildDownloadHref,
+  deleteVaultJobs,
+  listVaultAssets,
+  listVaultJobs,
+  saveVaultJobSnapshot,
+} from "@/lib/client/local-history-vault";
 import { readApiJson } from "@/lib/client/upload-asset";
 
 interface HistoryJobDTO {
@@ -250,6 +257,10 @@ export default function HistoryPage() {
   const [geminiPage, setGeminiPage] = useState(1);
   const [geminiBatchArchiving, setGeminiBatchArchiving] = useState(false);
 
+  const [brokenImageKeys, setBrokenImageKeys] = useState<
+    Record<string, boolean>
+  >({});
+
   const loadJobs = useCallback(async () => {
     setLoading(true);
     try {
@@ -259,18 +270,102 @@ export default function HistoryPage() {
       if (model.trim()) qs.set("model", model.trim());
       if (dateFrom) qs.set("dateFrom", new Date(dateFrom).toISOString());
 
-      const res = await fetch(`/api/jobs?${qs.toString()}`, {
-        cache: "no-store",
+      const [res, vaultJobs, vaultAssets] = await Promise.all([
+        fetch(`/api/jobs?${qs.toString()}`, { cache: "no-store" }).catch(
+          () => null
+        ),
+        user ? listVaultJobs(user.id) : Promise.resolve([]),
+        user ? listVaultAssets(user.id) : Promise.resolve([]),
+      ]);
+
+      const vaultAssetById = new Map(vaultAssets.map((a) => [a.id, a]));
+      const vaultJobById = new Map(vaultJobs.map((vj) => [vj.id, vj]));
+
+      let serverItems: HistoryJobDTO[] = [];
+      let serverTotal = 0;
+      if (res && res.ok) {
+        const d = await res.json().catch(() => ({}));
+        serverItems = Array.isArray(d.items) ? (d.items as HistoryJobDTO[]) : [];
+        serverTotal = typeof d.total === "number" ? d.total : serverItems.length;
+      }
+
+      // Enrich server items with browser vault fallback if ephemeral /tmp lost a file
+      const hydratedServerItems: HistoryJobDTO[] = serverItems.map((sj) => {
+        const vj = vaultJobById.get(sj.id);
+        return {
+          ...sj,
+          items: sj.items.map((it) => {
+            const vaultAssetUrl = it.outputAssetId
+              ? vaultAssetById.get(it.outputAssetId)?.dataUrl
+              : undefined;
+            const vaultItemUrl = vj?.items.find(
+              (vi) => vi.itemIndex === it.itemIndex
+            )?.signedUrl;
+            return {
+              ...it,
+              signedUrl: it.signedUrl || vaultAssetUrl || vaultItemUrl || null,
+            };
+          }),
+        };
       });
-      if (res.ok) {
-        const d = await res.json();
-        setJobs(d.items ?? []);
-        setTotal(d.total ?? 0);
+
+      const serverIdSet = new Set(hydratedServerItems.map((j) => j.id));
+      const dateFromMs = dateFrom ? new Date(dateFrom).getTime() : 0;
+
+      // Merge any jobs saved in browser vault (e.g. zero-DB Vercel Free Tier across Lambda containers)
+      const extraVaultJobs: HistoryJobDTO[] = vaultJobs
+        .filter((vj) => {
+          if (serverIdSet.has(vj.id)) return false;
+          if (jobType && vj.jobType !== jobType) return false;
+          if (status && vj.status !== status) return false;
+          if (
+            model.trim() &&
+            !vj.model.toLowerCase().includes(model.trim().toLowerCase())
+          ) {
+            return false;
+          }
+          if (dateFromMs > 0) {
+            const createdMs = Date.parse(vj.createdAt) || vj.savedAtMs || 0;
+            if (createdMs < dateFromMs) return false;
+          }
+          return true;
+        })
+        .map((vj) => ({
+          id: vj.id,
+          jobType: vj.jobType,
+          provider: vj.provider,
+          model: vj.model,
+          promptText: vj.promptText,
+          aspectRatio: vj.aspectRatio,
+          requestedResolution: vj.requestedResolution,
+          actualResolution: vj.actualResolution,
+          outputCount: vj.outputCount,
+          status: vj.status,
+          estimatedCostUsd: vj.estimatedCostUsd,
+          actualCostUsd: vj.actualCostUsd,
+          errorCode: vj.errorCode ?? null,
+          errorMessage: vj.errorMessage,
+          createdAt: vj.createdAt,
+          completedAt: vj.completedAt,
+          options: vj.options as HistoryJobDTO["options"],
+          items: vj.items,
+        }));
+
+      if (page === 1 && extraVaultJobs.length > 0) {
+        const combined = [...hydratedServerItems, ...extraVaultJobs].sort(
+          (a, b) =>
+            (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0)
+        );
+        setJobs(combined.slice(0, 12));
+        setTotal(Math.max(serverTotal + extraVaultJobs.length, combined.length));
+      } else {
+        setJobs(hydratedServerItems);
+        setTotal(serverTotal + extraVaultJobs.length);
       }
     } finally {
       setLoading(false);
     }
-  }, [page, jobType, status, model, dateFrom]);
+  }, [page, jobType, status, model, dateFrom, user]);
 
   useEffect(() => {
     if (user) void loadJobs();
@@ -396,8 +491,118 @@ export default function HistoryPage() {
           return;
         }
 
-        setGeminiItems(parsed.data.items ?? []);
-        setGeminiSummary(parsed.data.summary ?? null);
+        const serverGeminiItems = parsed.data.items ?? [];
+        const vaultJobs = user ? await listVaultJobs(user.id) : [];
+        const existingStudioJobIds = new Set(
+          serverGeminiItems
+            .map((it) => it.studioJobId)
+            .filter((v): v is string => Boolean(v))
+        );
+        const existingItemIds = new Set(serverGeminiItems.map((it) => it.itemId));
+
+        const vaultGeminiExtras: GeminiCloudItemDTO[] = vaultJobs
+          .filter((vj) => {
+            const isGemini =
+              vj.provider.toLowerCase() === "gemini" ||
+              vj.model.toLowerCase().includes("gemini") ||
+              vj.model.toLowerCase().includes("imagen") ||
+              vj.model.toLowerCase().includes("nano-banana");
+            if (!isGemini) return false;
+            if (existingStudioJobIds.has(vj.id)) return false;
+            if (existingItemIds.has(`studio:${vj.id}`)) return false;
+            return true;
+          })
+          .map((vj) => {
+            const createdMs = Date.parse(vj.createdAt) || vj.savedAtMs || 0;
+            const outputs: GeminiCloudOutputDTO[] = vj.items
+              .filter((it) => Boolean(it.signedUrl))
+              .map((it, idx) => {
+                const isVid = Boolean(it.mimeType?.startsWith("video/"));
+                const url = it.signedUrl!;
+                return {
+                  id: it.outputAssetId || it.id,
+                  type: isVid ? "video" : "image",
+                  mimeType: it.mimeType || (isVid ? "video/mp4" : "image/png"),
+                  index: idx,
+                  locator: {
+                    kind: "studio_asset",
+                    assetId: it.outputAssetId || it.id,
+                  },
+                  width: it.actualWidth,
+                  height: it.actualHeight,
+                  durationSeconds: it.durationSeconds ?? undefined,
+                  proxyUrl: url,
+                  downloadUrl: buildDownloadHref(url),
+                  savedAssetId: it.outputAssetId,
+                  savedSignedUrl: url,
+                };
+              });
+
+            const mappedStatus: GeminiCloudItemDTO["status"] =
+              vj.status === "completed"
+                ? "completed"
+                : vj.status === "failed" || vj.status === "cancelled"
+                  ? "failed"
+                  : vj.status === "queued"
+                    ? "queued"
+                    : "processing";
+
+            return {
+              itemId: `studio:${vj.id}`,
+              rawId: vj.id,
+              source: "studio_archive",
+              sourceLabel: "Gemini GenerateContent · Studio Archive",
+              mediaKind: "image",
+              status: mappedStatus,
+              rawStatus: vj.status,
+              statusMessage: vj.errorMessage ?? undefined,
+              createdAt: vj.createdAt,
+              createdAtMs: createdMs,
+              prompt: vj.promptText,
+              modelName: vj.model,
+              aspectRatio: vj.aspectRatio,
+              studioJobId: vj.id,
+              outputs,
+            };
+          });
+
+        const mergedGeminiItems = [
+          ...serverGeminiItems,
+          ...vaultGeminiExtras,
+        ].sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+        let extraImages = 0;
+        let extraVideos = 0;
+        let extraCompleted = 0;
+        let extraFailed = 0;
+        let extraProcessing = 0;
+        for (const ex of vaultGeminiExtras) {
+          if (ex.status === "completed") extraCompleted += 1;
+          else if (ex.status === "failed") extraFailed += 1;
+          else extraProcessing += 1;
+          for (const o of ex.outputs) {
+            if (o.type === "video") extraVideos += 1;
+            else extraImages += 1;
+          }
+        }
+
+        const baseSummary = parsed.data.summary;
+        const mergedSummary: GeminiCloudSummaryDTO | null = baseSummary
+          ? {
+              ...baseSummary,
+              totalItems: baseSummary.totalItems + vaultGeminiExtras.length,
+              totalImages: baseSummary.totalImages + extraImages,
+              totalVideos: baseSummary.totalVideos + extraVideos,
+              completedItems: baseSummary.completedItems + extraCompleted,
+              failedItems: baseSummary.failedItems + extraFailed,
+              processingItems: baseSummary.processingItems + extraProcessing,
+              studioArchiveCount:
+                baseSummary.studioArchiveCount + vaultGeminiExtras.length,
+            }
+          : null;
+
+        setGeminiItems(mergedGeminiItems);
+        setGeminiSummary(mergedSummary);
         setGeminiLoadedOnce(true);
         setGeminiPage(1);
 
@@ -432,7 +637,7 @@ export default function HistoryPage() {
         setGeminiDeepScanning(false);
       }
     },
-    [locale, pushToast]
+    [locale, pushToast, user]
   );
 
   useEffect(() => {
@@ -1012,33 +1217,47 @@ export default function HistoryPage() {
 
   async function handleBulkDelete() {
     if (selectedIds.length === 0) return;
-    const res = await fetch("/api/jobs/bulk-delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: selectedIds }),
+    const idsToDelete = [...selectedIds];
+    await Promise.all([
+      fetch("/api/jobs/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: idsToDelete }),
+      }).catch(() => null),
+      deleteVaultJobs(idsToDelete),
+    ]);
+    setSelectedIds([]);
+    await loadJobs();
+    pushToast({
+      kind: "success",
+      title:
+        locale === "vi"
+          ? "Đã xóa các tác vụ đã chọn"
+          : "Selected jobs deleted",
     });
-    if (res.ok) {
-      setSelectedIds([]);
-      await loadJobs();
-      pushToast({
-        kind: "success",
-        title:
-          locale === "vi"
-            ? "Đã xóa các tác vụ đã chọn"
-            : "Selected jobs deleted",
-      });
-    }
   }
 
-  async function handleRetry(id: string) {
-    const res = await fetch(`/api/jobs/${id}/retry`, { method: "POST" });
-    const parsed = await readApiJson<Record<string, unknown>>(res, locale);
+  async function handleRetry(id: string, clone = false) {
+    const endpoint = clone
+      ? `/api/jobs/${id}/retry?clone=1`
+      : `/api/jobs/${id}/retry`;
+    const res = await fetch(endpoint, { method: "POST" });
+    const parsed = await readApiJson<{
+      job?: HistoryJobDTO;
+      items?: HistoryJobDTO["items"];
+    }>(res, locale);
     if (!parsed.ok) {
       pushToast({
         kind: "error",
         title: parsed.errorMessage || "Retry failed",
       });
       return;
+    }
+    if (user && parsed.data?.job) {
+      await saveVaultJobSnapshot(user.id, {
+        job: parsed.data.job,
+        items: parsed.data.items ?? [],
+      });
     }
     pushToast({
       kind: "success",
@@ -1048,8 +1267,11 @@ export default function HistoryPage() {
   }
 
   async function handleDeleteSingle(id: string) {
-    const res = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
-    if (res.ok) await loadJobs();
+    await Promise.all([
+      fetch(`/api/jobs/${id}`, { method: "DELETE" }).catch(() => null),
+      deleteVaultJobs([id]),
+    ]);
+    await loadJobs();
   }
 
   const totalPages = Math.max(1, Math.ceil(total / 12));
@@ -1348,16 +1570,44 @@ export default function HistoryPage() {
                                       controls
                                       className="max-h-80 w-full rounded-lg bg-black object-contain"
                                     />
+                                  ) : brokenImageKeys[item.id] ? (
+                                    <div className="flex min-h-40 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-amber-500/35 bg-amber-500/5 p-3 text-center text-[11px] text-amber-200">
+                                      <span>
+                                        {locale === "vi"
+                                          ? "File ảnh cũ lưu trên bộ nhớ tạm /tmp đã hết phiên Lambda. Bấm Tạo lại để lưu bền vững."
+                                          : "Legacy ephemeral /tmp image expired across Lambda rotation. Click Re-run to regenerate."}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleRetry(
+                                            job.id,
+                                            job.status === "completed"
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30"
+                                      >
+                                        <RefreshCw className="h-3 w-3" />
+                                        {locale === "vi" ? "Tạo lại" : "Re-run"}
+                                      </button>
+                                    </div>
                                   ) : (
                                     <img
                                       src={item.signedUrl!}
                                       alt="Output"
+                                      onError={() =>
+                                        setBrokenImageKeys((prev) => ({
+                                          ...prev,
+                                          [item.id]: true,
+                                        }))
+                                      }
                                       className="max-h-80 w-full rounded-lg bg-black/35 object-contain"
                                     />
                                   )}
                                   <div className="mt-1.5 flex flex-wrap gap-1">
                                     <a
-                                      href={`${item.signedUrl!}&download=1`}
+                                      href={buildDownloadHref(item.signedUrl!)}
+                                      download={`studio-${job.id.slice(0, 8)}-${item.itemIndex + 1}.${item.mimeType?.startsWith("video/") ? "mp4" : "png"}`}
                                       className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
                                     >
                                       <Download className="h-3 w-3" />
@@ -1960,11 +2210,44 @@ export default function HistoryPage() {
                                       preload="metadata"
                                       className="aspect-video w-full rounded-lg bg-black object-contain"
                                     />
+                                  ) : brokenImageKeys[
+                                      `gem:${item.itemId}:${out.id}`
+                                    ] ? (
+                                    <div className="flex min-h-44 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-amber-500/35 bg-amber-500/5 p-3 text-center text-[11px] text-amber-200">
+                                      <span>
+                                        {locale === "vi"
+                                          ? "File ảnh cũ lưu trên bộ nhớ tạm /tmp hoặc Gemini Cloud (48h) đã hết hạn. Các ảnh tạo mới hiện tự động lưu bền vững."
+                                          : "Legacy /tmp or 48h Gemini Cloud media expired. Newly generated images are now persisted automatically."}
+                                      </span>
+                                      {item.studioJobId && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleRetry(
+                                              item.studioJobId!,
+                                              item.status === "completed"
+                                            )
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30"
+                                        >
+                                          <RefreshCw className="h-3 w-3" />
+                                          {locale === "vi"
+                                            ? "Tạo lại ảnh"
+                                            : "Regenerate"}
+                                        </button>
+                                      )}
+                                    </div>
                                   ) : (
                                     <img
                                       src={mediaSrc}
                                       alt={`Gemini ${item.rawId}`}
                                       loading="lazy"
+                                      onError={() =>
+                                        setBrokenImageKeys((prev) => ({
+                                          ...prev,
+                                          [`gem:${item.itemId}:${out.id}`]: true,
+                                        }))
+                                      }
                                       className="aspect-[3/4] max-h-80 w-full rounded-lg bg-black/30 object-contain"
                                     />
                                   )}

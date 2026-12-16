@@ -1,3 +1,8 @@
+import {
+  blobToDataUrl,
+  saveVaultAsset,
+} from "@/lib/client/local-history-vault";
+
 export type ClientUploadKind =
   | "face"
   | "model"
@@ -17,6 +22,7 @@ export interface UploadedStudioAsset {
   height: number | null;
   sizeBytes: number;
   signedUrl: string;
+  inlineDataUrl?: string | null;
 }
 
 /**
@@ -369,7 +375,23 @@ async function uploadViaChunks(params: {
   }
 
   onProgress?.(100);
-  return parsedComplete.data.asset;
+  const completedAsset = parsedComplete.data.asset;
+  const inlineUrl =
+    completedAsset.inlineDataUrl ?? (await blobToDataUrl(file));
+  if (inlineUrl) {
+    void saveVaultAsset({
+      id: completedAsset.id,
+      assetKind: completedAsset.assetKind,
+      label: completedAsset.label,
+      mimeType: completedAsset.mimeType,
+      dataUrl: inlineUrl,
+      width: completedAsset.width,
+      height: completedAsset.height,
+      createdAt: new Date().toISOString(),
+      savedAtMs: Date.now(),
+    });
+  }
+  return completedAsset;
 }
 
 export async function uploadStudioAsset(params: {
@@ -467,5 +489,21 @@ export async function uploadStudioAsset(params: {
   }
 
   params.onProgress?.(100);
-  return parsed.data.asset;
+  const uploadedAsset = parsed.data.asset;
+  const inlineUrl =
+    uploadedAsset.inlineDataUrl ?? (await blobToDataUrl(preparedFile));
+  if (inlineUrl) {
+    void saveVaultAsset({
+      id: uploadedAsset.id,
+      assetKind: uploadedAsset.assetKind,
+      label: uploadedAsset.label,
+      mimeType: uploadedAsset.mimeType,
+      dataUrl: inlineUrl,
+      width: uploadedAsset.width,
+      height: uploadedAsset.height,
+      createdAt: new Date().toISOString(),
+      savedAtMs: Date.now(),
+    });
+  }
+  return uploadedAsset;
 }

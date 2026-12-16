@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { VideoMode } from "@/lib/capabilities/matrix";
 import { JobService } from "@/lib/jobs/job-service";
+import {
+  extractInlineAssetDataUrl,
+  isZeroDbEphemeralServerless,
+  toRelativeBrowserMediaUrl,
+} from "@/lib/media/serverless-inline";
 import { scheduleBackground } from "@/lib/platform/env";
 
 export const maxDuration = 60;
@@ -51,6 +56,31 @@ export async function POST(
         outputCount: found.job.outputCount,
         options: found.job.options,
       });
+      const runSync = isZeroDbEphemeralServerless(ctx);
+      if (runSync) {
+        await svc.processImageJob(created.job.id);
+        const latest = (await db.getJobById(created.job.id, user.id)) ?? created;
+        const enrichedItems = await Promise.all(
+          latest.items.map(async (it) => {
+            let signedUrl: string | null = null;
+            if (it.outputAssetId) {
+              const asset = await db.getUserAssetById(it.outputAssetId, user.id);
+              if (asset) {
+                signedUrl =
+                  extractInlineAssetDataUrl(asset) ??
+                  toRelativeBrowserMediaUrl(
+                    await storage.getSignedReadUrl(asset.storageKey, 3600)
+                  );
+              }
+            }
+            return { ...it, signedUrl };
+          })
+        );
+        return NextResponse.json(
+          { job: latest.job, items: enrichedItems, deduplicated: false, cloned: true },
+          { status: 200 }
+        );
+      }
       await scheduleBackground(() => svc.processImageJob(created.job.id));
       return NextResponse.json(
         { job: created.job, items: created.items, deduplicated: false, cloned: true },

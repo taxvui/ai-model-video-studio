@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
 import { apiError } from "@/lib/api/http";
 import { getDatabaseProvider } from "@/lib/db";
+import { extractInlineAssetBytes } from "@/lib/media/serverless-inline";
 import { getRuntimeContext } from "@/lib/platform/env";
 import { authenticateRequest } from "@/lib/security/auth";
 import { verifyPayloadToken } from "@/lib/security/crypto";
 import { getStorageProvider } from "@/lib/storage";
-import { readStreamToBytes, sanitizeStorageKey } from "@/lib/storage/types";
+import {
+  readStreamToBytes,
+  sanitizeStorageKey,
+  type StorageObjectResult,
+} from "@/lib/storage/types";
 
 const MAX_VIDEO_RANGE_WINDOW_BYTES = 4 * 1024 * 1024; // 4 MB window per 206 response for instant serverless playback
 
@@ -105,7 +110,31 @@ async function handleMediaRequest(
   }
 
   const storage = await getStorageProvider(ctx);
-  const obj = await storage.getObject(storageKey);
+  let obj: StorageObjectResult | null = await storage.getObject(storageKey);
+  if (!obj) {
+    const fallbackAsset = await db.getUserAssetByStorageKey(storageKey);
+    const inlineBytes = extractInlineAssetBytes(fallbackAsset);
+    if (fallbackAsset && inlineBytes) {
+      await storage
+        .putObject({
+          key: storageKey,
+          body: inlineBytes,
+          contentType: fallbackAsset.mimeType,
+        })
+        .catch(() => undefined);
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(inlineBytes);
+          controller.close();
+        },
+      });
+      obj = {
+        body: stream,
+        contentType: fallbackAsset.mimeType,
+        size: inlineBytes.byteLength,
+      };
+    }
+  }
   if (!obj) {
     return apiError("Media object not found", 404);
   }

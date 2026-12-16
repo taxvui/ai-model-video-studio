@@ -6,6 +6,11 @@ import {
   persistValidatedImageUpload,
   UploadKindEnum,
 } from "@/lib/media/persist-upload";
+import {
+  extractInlineAssetDataUrl,
+  isZeroDbEphemeralServerless,
+  toRelativeBrowserMediaUrl,
+} from "@/lib/media/serverless-inline";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 
 const OptionalUuidSchema = z.string().uuid();
@@ -14,17 +19,23 @@ const OptionalSha256Schema = z.string().regex(/^[0-9a-f]{64}$/i);
 export async function GET(req: Request) {
   const authRes = await withAuth(req);
   if (!authRes.ok) return authRes.response;
-  const { db, storage, user } = authRes.value;
+  const { ctx, db, storage, user } = authRes.value;
 
   const url = new URL(req.url);
   const kind = url.searchParams.get("kind") as UserAssetKind | null;
   const assets = await db.listUserAssets(user.id, kind ?? undefined, 80);
+  const preferInline = isZeroDbEphemeralServerless(ctx);
 
   const enriched = await Promise.all(
-    assets.map(async (a) => ({
-      ...a,
-      signedUrl: await storage.getSignedReadUrl(a.storageKey, 3600),
-    }))
+    assets.map(async (a) => {
+      const inlineUrl = preferInline ? extractInlineAssetDataUrl(a) : null;
+      const rawSigned = await storage.getSignedReadUrl(a.storageKey, 3600);
+      return {
+        ...a,
+        signedUrl:
+          inlineUrl ?? toRelativeBrowserMediaUrl(rawSigned) ?? rawSigned,
+      };
+    })
   );
 
   return NextResponse.json({ items: enriched });
@@ -48,7 +59,8 @@ export async function POST(req: Request) {
   if (parsedUploadId?.success) {
     const existing = await db.getUserAssetById(parsedUploadId.data, user.id);
     if (existing) {
-      const signedUrl = await storage.getSignedReadUrl(existing.storageKey, 3600);
+      const rawSigned = await storage.getSignedReadUrl(existing.storageKey, 3600);
+      const signedUrl = toRelativeBrowserMediaUrl(rawSigned) ?? rawSigned;
       return NextResponse.json(
         { asset: { ...existing, signedUrl }, deduplicated: true },
         { status: 200 }

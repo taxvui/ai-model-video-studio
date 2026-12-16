@@ -30,6 +30,11 @@ import {
   formatAtlasReference,
   parseAtlasReference,
 } from "@/lib/media/atlas-urls";
+import {
+  buildDownloadHref,
+  collectVaultInlineAssets,
+  saveVaultJobSnapshot,
+} from "@/lib/client/local-history-vault";
 import { readApiJson, uploadStudioAsset } from "@/lib/client/upload-asset";
 import { composeStructuredImagePrompt } from "@/lib/prompt/composer";
 
@@ -273,13 +278,35 @@ export default function ImageStudioPage() {
     manualOverride,
   ]);
 
-  const pollJob = useCallback(async (jobId: string) => {
-    const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
-    if (!res.ok) return;
-    const data = await res.json();
-    setActiveJob(data);
-    return data.job?.status as string | undefined;
-  }, []);
+  const pollJob = useCallback(
+    async (jobId: string) => {
+      const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setActiveJob(data);
+      if (user && data?.job) {
+        void saveVaultJobSnapshot(
+          user.id,
+          { job: data.job, items: data.items ?? [] },
+          {
+            jobType: seriesMode ? "image_series" : "image",
+            provider: "gemini",
+            promptText: useManualPrompt
+              ? manualOverride
+              : composedPreview.finalPromptText,
+          }
+        );
+      }
+      return data.job?.status as string | undefined;
+    },
+    [
+      user,
+      seriesMode,
+      useManualPrompt,
+      manualOverride,
+      composedPreview.finalPromptText,
+    ]
+  );
 
   const activeJobId = activeJob?.job.id;
   const activeJobStatus = activeJob?.job.status;
@@ -404,6 +431,15 @@ export default function ImageStudioPage() {
           })
         : undefined;
 
+      const inlineAssets = await collectVaultInlineAssets(user?.id, [
+        draft.faceRef?.ref,
+        draft.modelRef?.ref,
+        ...draft.outfitRefs.map((o) => o.ref),
+        ...draft.accessoryRefs.map((a) => a.ref),
+        ...draft.poseRefs.map((p) => p.ref),
+        draft.productRef?.ref,
+      ]);
+
       const res = await fetch("/api/jobs/image", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -465,6 +501,7 @@ export default function ImageStudioPage() {
           autoVariations,
           manualPromptOverride: useManualPrompt ? manualOverride : undefined,
           seriesVariants,
+          ...(inlineAssets ? { inlineAssets } : {}),
         }),
       });
       const parsedRes = await readApiJson<{
@@ -477,14 +514,42 @@ export default function ImageStudioPage() {
       const data = parsedRes.data;
       imageIdempotencyKeyRef.current = null;
       setActiveJob({ job: data.job, items: data.items ?? [] });
-      pushToast({
-        kind: "success",
-        title:
-          locale === "vi"
-            ? "Đã khởi tạo tác vụ Gemini"
-            : "Gemini image job queued",
-        description: `${data.job.model} · ${data.job.outputCount} image(s)`,
-      });
+      if (user) {
+        void saveVaultJobSnapshot(
+          user.id,
+          { job: data.job, items: data.items ?? [] },
+          {
+            jobType: seriesMode ? "image_series" : "image",
+            provider: "gemini",
+            promptText: useManualPrompt
+              ? manualOverride
+              : composedPreview.finalPromptText,
+          }
+        );
+      }
+      if (data.job.status === "failed") {
+        pushToast({
+          kind: "error",
+          title:
+            locale === "vi"
+              ? "Tác vụ Gemini gặp lỗi"
+              : "Gemini image job failed",
+          description: data.job.errorMessage || undefined,
+        });
+      } else {
+        pushToast({
+          kind: "success",
+          title:
+            data.job.status === "completed"
+              ? locale === "vi"
+                ? "Đã tạo ảnh Gemini thành công!"
+                : "Gemini image generated!"
+              : locale === "vi"
+                ? "Đã khởi tạo tác vụ Gemini"
+                : "Gemini image job queued",
+          description: `${data.job.model} · ${data.job.outputCount} image(s)`,
+        });
+      }
     } catch (err) {
       pushToast({
         kind: "error",
@@ -664,7 +729,8 @@ export default function ImageStudioPage() {
                       {locale === "vi" ? "Ý tưởng" : "Ideas"}
                     </button>
                     <a
-                      href={`${item.signedUrl}&download=1`}
+                      href={buildDownloadHref(item.signedUrl)}
+                      download={`gemini-${activeJob.job.id.slice(0, 8)}-${item.itemIndex + 1}.png`}
                       className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] hover:bg-[var(--bg-surface)]"
                     >
                       <Download className="h-3 w-3" />

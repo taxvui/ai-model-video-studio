@@ -8,6 +8,11 @@ import {
   type VideoResolution,
 } from "@/lib/capabilities/matrix";
 import { JobService } from "@/lib/jobs/job-service";
+import {
+  InlineAssetPayloadSchema,
+  isZeroDbEphemeralServerless,
+  rehydrateInlineAssetsIfMissing,
+} from "@/lib/media/serverless-inline";
 import { scheduleBackground } from "@/lib/platform/env";
 import { describeKlingCameraMovement } from "@/lib/providers/video/kling-video-provider";
 import { checkRateLimit } from "@/lib/security/rate-limit";
@@ -51,6 +56,7 @@ const CreateVideoJobSchema = z.object({
   expression: z.string().max(200).optional(),
   productInteraction: z.string().max(300).optional(),
   filmingStyle: z.string().max(200).optional(),
+  inlineAssets: z.record(z.string(), InlineAssetPayloadSchema).optional(),
 });
 
 export const maxDuration = 60;
@@ -75,6 +81,16 @@ export async function POST(req: Request) {
   const data = parsed.data;
   if (data.mode !== "effects" && data.prompt.trim().length < 3) {
     return apiError("Prompt must be at least 3 characters.", 400);
+  }
+
+  if (data.inlineAssets) {
+    await rehydrateInlineAssetsIfMissing({
+      db,
+      storage,
+      userId: user.id,
+      inlineAssets: data.inlineAssets,
+      maxUploadSizeMb: ctx.env.maxUploadSizeMb,
+    });
   }
 
   const model = data.model || ctx.env.klingVideoModel;
@@ -147,14 +163,23 @@ export async function POST(req: Request) {
       },
     });
 
+    const submitSync = isZeroDbEphemeralServerless(ctx);
     if (!created.deduplicated) {
-      await scheduleBackground(() => service.submitVideoJob(created.job.id));
+      if (submitSync) {
+        await service.submitVideoJob(created.job.id);
+      } else {
+        await scheduleBackground(() => service.submitVideoJob(created.job.id));
+      }
     }
+
+    const finalState = submitSync
+      ? ((await db.getJobById(created.job.id, user.id)) ?? created)
+      : created;
 
     return NextResponse.json(
       {
-        job: created.job,
-        items: created.items,
+        job: finalState.job,
+        items: finalState.items,
         deduplicated: created.deduplicated,
         warnings: created.warnings,
       },

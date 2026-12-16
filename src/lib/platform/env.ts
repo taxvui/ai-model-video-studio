@@ -357,11 +357,20 @@ export async function getRuntimeContext(
       : undefined;
   const vercelHost = vercelProdHost ?? readVar(mergedBindings, "VERCEL_URL");
 
+  const rawConfiguredAppUrl = readVar(mergedBindings, "APP_URL");
+  const isLocalhostConfiguredUrl =
+    typeof rawConfiguredAppUrl === "string" &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(
+      rawConfiguredAppUrl.trim()
+    );
+  const deployedPlatformUrl = vercelHost
+    ? `https://${vercelHost.replace(/^https?:\/\//i, "")}`
+    : readVar(mergedBindings, "URL");
+
   const appUrl =
-    readVar(mergedBindings, "APP_URL") ??
-    (vercelHost
-      ? `https://${vercelHost.replace(/^https?:\/\//i, "")}`
-      : readVar(mergedBindings, "URL") ?? "http://localhost:3000");
+    rawConfiguredAppUrl && !(isLocalhostConfiguredUrl && deployedPlatformUrl)
+      ? rawConfiguredAppUrl
+      : deployedPlatformUrl ?? "http://localhost:3000";
 
   const resolvedAdminEmail = (
     readVar(mergedBindings, "ADMIN_EMAIL") ??
