@@ -3,8 +3,13 @@ export type ImageResolution = "Auto" | "1K" | "2K" | "4K" | "8K";
 
 export type VideoAspectRatio = "9:16" | "16:9" | "1:1" | "4:3" | "3:4" | "21:9";
 export type VideoResolution = "720p" | "1080p" | "4k";
-export type VideoDuration = 5 | 10 | 15 | 20 | 30;
+export type VideoDuration = 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
 export type VideoMode = "image2video" | "text2video";
+
+export const KLING_EXTENDED_DURATIONS: VideoDuration[] = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+];
+export const KLING_STANDARD_DURATIONS: VideoDuration[] = [5, 10];
 
 export interface AspectRatioSpec {
   id: ImageAspectRatio;
@@ -201,13 +206,13 @@ export interface VideoModelCapability {
 export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
   "kling-4.0": {
     id: "kling-4.0",
-    displayName: "Kling 4.0",
+    displayName: "Kling 4.0 / v3 Pro (Singapore REST)",
     provider: "kling",
     supportedModes: ["image2video", "text2video"],
-    supportedAspectRatios: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
-    firstFrameLocksAspectRatioOnI2V: false,
-    supportedResolutions: ["720p", "1080p", "4k"],
-    supportedDurations: [5, 10, 15, 20],
+    supportedAspectRatios: ["9:16", "16:9", "1:1"],
+    firstFrameLocksAspectRatioOnI2V: true,
+    supportedResolutions: ["720p", "1080p"],
+    supportedDurations: KLING_EXTENDED_DURATIONS,
     supportsNativeAudio: true,
     supportsMultiShot: true,
     supportsTailFrame: true,
@@ -222,18 +227,18 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
       "duration",
       "aspect_ratio",
       "mode",
-      "resolution",
       "sound",
       "multi_shot",
+      "shot_type",
       "camera_control",
       "cfg_scale",
       "callback_url",
     ],
     estimatedCostPerSecondUsd: { "720p": 0.05, "1080p": 0.08, "4k": 0.16 },
     notesVi:
-      "Hỗ trợ đầy đủ Image-to-Video & Text-to-Video, âm thanh gốc (Native Audio), Multi-shot, Last Frame và tối đa 4K / 20 giây.",
+      "Hỗ trợ Image-to-Video & Text-to-Video, thời lượng tùy chỉnh 3–15 giây (giới hạn Kling REST API v1), 720p/1080p, Native Audio, Multi-shot và Last Frame.",
     notesEn:
-      "Full Image-to-Video & Text-to-Video, Native Audio, Multi-shot, Last Frame, up to 4K / 20s.",
+      "Supports Image-to-Video & Text-to-Video, custom 3–15s durations (Kling REST API v1 limit), 720p/1080p, Native Audio, Multi-shot, and Last Frame.",
   },
   "kling-v3": {
     id: "kling-v3",
@@ -243,7 +248,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p", "1080p"],
-    supportedDurations: [5, 10, 15],
+    supportedDurations: KLING_EXTENDED_DURATIONS,
     supportsNativeAudio: true,
     supportsMultiShot: true,
     supportsTailFrame: true,
@@ -260,6 +265,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
       "mode",
       "sound",
       "multi_shot",
+      "shot_type",
       "camera_control",
       "cfg_scale",
       "callback_url",
@@ -351,6 +357,21 @@ export function getVideoModelCapability(modelId: string): VideoModelCapability {
       id: modelId,
       displayName: modelId,
     }
+  );
+}
+
+export function clampToSupportedVideoDuration(
+  requestedSeconds: number | undefined,
+  modelId: string
+): VideoDuration {
+  const cap = getVideoModelCapability(modelId);
+  const allowed = cap.supportedDurations;
+  const numeric =
+    typeof requestedSeconds === "number" && Number.isFinite(requestedSeconds)
+      ? Math.round(requestedSeconds)
+      : 5;
+  return allowed.reduce((prev, curr) =>
+    Math.abs(curr - numeric) < Math.abs(prev - numeric) ? curr : prev
   );
 }
 

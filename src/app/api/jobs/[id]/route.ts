@@ -24,7 +24,9 @@ export async function GET(
     await svc.advanceImageJobIfStale(id, 12_000);
   } else if (
     (initial.job.jobType === "video_i2v" || initial.job.jobType === "video_t2v") &&
-    ["queued", "processing", "downloading"].includes(initial.job.status)
+    ["queued", "validating", "submitting", "processing", "downloading"].includes(
+      initial.job.status
+    )
   ) {
     const svc = new JobService(ctx, db, storage);
     await svc.advanceVideoJobIfDue(id, false);

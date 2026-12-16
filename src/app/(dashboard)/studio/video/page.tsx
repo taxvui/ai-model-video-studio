@@ -15,10 +15,12 @@ import { useStudio } from "@/components/providers/StudioProvider";
 import { AspectRatioSelector } from "@/components/studio/AspectRatioSelector";
 import { BatchConfirmDialog } from "@/components/studio/BatchConfirmDialog";
 import { SmartCropPadModal } from "@/components/studio/SmartCropPadModal";
-import { uploadStudioAsset } from "@/lib/client/upload-asset";
+import { readApiJson, uploadStudioAsset } from "@/lib/client/upload-asset";
 import {
+  clampToSupportedVideoDuration,
   estimateVideoJobCostUsd,
   getVideoModelCapability,
+  KLING_EXTENDED_DURATIONS,
   VIDEO_MODEL_CAPABILITIES,
   type VideoAspectRatio,
   type VideoDuration,
@@ -29,6 +31,7 @@ import {
 interface AssetChoice {
   id: string;
   label: string;
+  mimeType?: string;
   signedUrl: string;
   width: number | null;
   height: number | null;
@@ -65,8 +68,8 @@ export default function VideoStudioPage() {
     (draft.videoAspectRatio as VideoAspectRatio) || "9:16"
   );
   const [resolution, setResolution] = useState<VideoResolution>("1080p");
-  const [durationSeconds, setDurationSeconds] = useState<VideoDuration>(
-    (draft.videoDurationSeconds as VideoDuration) || 5
+  const [durationSeconds, setDurationSeconds] = useState<VideoDuration>(() =>
+    clampToSupportedVideoDuration(draft.videoDurationSeconds, "kling-4.0")
   );
   const [outputCount, setOutputCount] = useState(1);
 
@@ -125,7 +128,7 @@ export default function VideoStudioPage() {
       setResolution(cap.supportedResolutions[0]);
     }
     if (!cap.supportedDurations.includes(durationSeconds)) {
-      setDurationSeconds(cap.supportedDurations[0]);
+      setDurationSeconds(clampToSupportedVideoDuration(durationSeconds, model));
     }
     if (!cap.supportsNativeAudio && nativeAudio) setNativeAudio(false);
     if (!cap.supportsMultiShot && multiShot) setMultiShot(false);
@@ -186,10 +189,11 @@ export default function VideoStudioPage() {
 
   async function handleCroppedFrameUpload(blob: Blob, width: number, height: number) {
     try {
+      const ext = blob.type === "image/png" ? "png" : "jpg";
       const file = new File(
         [blob],
-        `cropped-${aspectRatio.replace(":", "x")}.png`,
-        { type: "image/png" }
+        `cropped-${aspectRatio.replace(":", "x")}.${ext}`,
+        { type: blob.type || "image/jpeg" }
       );
       const asset = await uploadStudioAsset({
         file,
@@ -217,9 +221,44 @@ export default function VideoStudioPage() {
     }
   }
 
+  async function ensureKlingCompatibleFrameId(
+    assetId: string | undefined
+  ): Promise<string | undefined> {
+    if (!assetId) return undefined;
+    const found = availableFrames.find((f) => f.id === assetId);
+    if (!found || !found.mimeType || found.mimeType !== "image/webp") {
+      return assetId;
+    }
+
+    // Kling Image-to-Video accepts PNG/JPEG only; transcode WebP frames seamlessly in browser
+    const res = await fetch(found.signedUrl);
+    if (!res.ok) return assetId;
+    const rawBlob = await res.blob();
+    const file = new File([rawBlob], `${found.label || "frame"}.webp`, {
+      type: "image/webp",
+    });
+    const uploaded = await uploadStudioAsset({
+      file,
+      kind: "cropped_frame",
+      label: `${found.label} (JPG)`,
+      locale,
+    });
+    return uploaded.id;
+  }
+
   async function submitVideoJob() {
     setSubmitting(true);
     try {
+      const resolvedFirstFrameId =
+        mode === "image2video"
+          ? await ensureKlingCompatibleFrameId(firstFrameId)
+          : undefined;
+      const resolvedLastFrameId =
+        mode === "image2video" && lastFrameId
+          ? await ensureKlingCompatibleFrameId(lastFrameId)
+          : undefined;
+      const safeDuration = clampToSupportedVideoDuration(durationSeconds, model);
+
       const res = await fetch("/api/jobs/video", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -228,12 +267,11 @@ export default function VideoStudioPage() {
           model,
           prompt,
           negativePrompt,
-          firstFrameAssetId: mode === "image2video" ? firstFrameId : undefined,
-          lastFrameAssetId:
-            mode === "image2video" && lastFrameId ? lastFrameId : undefined,
+          firstFrameAssetId: resolvedFirstFrameId,
+          lastFrameAssetId: resolvedLastFrameId,
           aspectRatio,
           resolution,
-          durationSeconds,
+          durationSeconds: safeDuration,
           outputCount,
           nativeAudio,
           multiShot,
@@ -246,10 +284,14 @@ export default function VideoStudioPage() {
           filmingStyle,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Kling submission rejected");
+      const parsedRes = await readApiJson<{
+        job: VideoJobStatus["job"];
+        items?: VideoJobStatus["items"];
+      }>(res, locale);
+      if (!parsedRes.ok || !parsedRes.data) {
+        throw new Error(parsedRes.errorMessage || "Kling submission rejected");
       }
+      const data = parsedRes.data;
       setActiveJob({ job: data.job, items: data.items ?? [] });
       pushToast({
         kind: "success",
@@ -541,10 +583,12 @@ export default function VideoStudioPage() {
 
             <div>
               <label className="mb-1.5 block text-xs font-semibold">
-                {locale === "vi" ? "Thời lượng" : "Duration"}
+                {locale === "vi"
+                  ? `Thời lượng (tối đa ${cap.supportedDurations[cap.supportedDurations.length - 1]}s)`
+                  : `Duration (max ${cap.supportedDurations[cap.supportedDurations.length - 1]}s)`}
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {([5, 10, 15, 20, 30] as const).map((d) => {
+                {KLING_EXTENDED_DURATIONS.map((d) => {
                   const ok = cap.supportedDurations.includes(d);
                   return (
                     <button
@@ -552,7 +596,7 @@ export default function VideoStudioPage() {
                       type="button"
                       disabled={!ok}
                       onClick={() => ok && setDurationSeconds(d)}
-                      className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold ${
                         !ok
                           ? "cursor-not-allowed opacity-35"
                           : durationSeconds === d

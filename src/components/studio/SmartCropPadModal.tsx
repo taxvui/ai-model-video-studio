@@ -89,7 +89,7 @@ export function SmartCropPadModal({
     setSaving(true);
     try {
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), "image/png")
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.94)
       );
       if (blob) {
         await onConfirmUpload(blob, targetW, targetH);

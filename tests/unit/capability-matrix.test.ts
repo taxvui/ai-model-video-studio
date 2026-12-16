@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  clampToSupportedVideoDuration,
   estimateImageJobCostUsd,
   estimateVideoJobCostUsd,
   getImageModelCapability,
@@ -70,5 +71,11 @@ describe("Capability Matrix", () => {
 
     expect(estimateImageJobCostUsd("gemini-3-pro-image", "2K", 4)).toBe(0.24);
     expect(estimateVideoJobCostUsd("kling-4.0", "1080p", 5, 2)).toBe(0.8);
+
+    const k40 = getVideoModelCapability("kling-4.0");
+    expect(k40.supportedDurations).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    expect(clampToSupportedVideoDuration(20, "kling-4.0")).toBe(15);
+    expect(clampToSupportedVideoDuration(8, "kling-v3")).toBe(8);
+    expect(clampToSupportedVideoDuration(20, "kling-v2.6-pro")).toBe(10);
   });
 });

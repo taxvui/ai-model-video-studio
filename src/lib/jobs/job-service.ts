@@ -784,13 +784,36 @@ export class JobService {
     return { ...created, deduplicated: false, warnings: capCheck.warnings };
   }
 
-  async submitVideoJob(jobId: string): Promise<void> {
-    const claimed = await this.db.claimJobForProcessing(
-      jobId,
-      ["queued"],
-      "validating"
-    );
-    if (!claimed) return;
+  private async resolveFrameInputForKling(
+    storageKey: string,
+    mimeType: string
+  ): Promise<string> {
+    // Passing raw Base64 (without data:image/...;base64, prefix) directly to Kling
+    // works even when the hosting site is gated behind Netlify Team SSO, Vercel Protection, or localhost.
+    if (mimeType === "image/png" || mimeType === "image/jpeg") {
+      const obj = await this.storage.getObject(storageKey);
+      if (obj) {
+        const bytes = await readStreamToBytes(obj.body);
+        if (bytes.byteLength > 0 && bytes.byteLength <= 10 * 1024 * 1024) {
+          return bytesToBase64(bytes);
+        }
+      }
+    }
+    return this.storage.getExternalProviderReadUrl(storageKey, 1800);
+  }
+
+  async submitVideoJob(
+    jobId: string,
+    opts?: { alreadyClaimed?: boolean }
+  ): Promise<void> {
+    if (!opts?.alreadyClaimed) {
+      const claimed = await this.db.claimJobForProcessing(
+        jobId,
+        ["queued"],
+        "validating"
+      );
+      if (!claimed) return;
+    }
 
     const record = await this.db.getJobById(jobId);
     if (!record) return;
@@ -808,9 +831,9 @@ export class JobService {
         if (!firstAsset) {
           throw new Error("First frame asset missing during validation.");
         }
-        firstFrameUrl = await this.storage.getExternalProviderReadUrl(
+        firstFrameUrl = await this.resolveFrameInputForKling(
           firstAsset.storageKey,
-          1800
+          firstAsset.mimeType
         );
       }
 
@@ -818,9 +841,9 @@ export class JobService {
         const lastId = String(job.options.lastFrameAssetId);
         const lastAsset = await this.db.getUserAssetById(lastId, job.userId);
         if (lastAsset) {
-          lastFrameUrl = await this.storage.getExternalProviderReadUrl(
+          lastFrameUrl = await this.resolveFrameInputForKling(
             lastAsset.storageKey,
-            1800
+            lastAsset.mimeType
           );
         }
       }
@@ -928,6 +951,27 @@ export class JobService {
 
     if (job.status === "queued" && (job.jobType === "video_i2v" || job.jobType === "video_t2v")) {
       await this.submitVideoJob(jobId);
+      return;
+    }
+
+    if (
+      (job.status === "validating" || job.status === "submitting") &&
+      (job.jobType === "video_i2v" || job.jobType === "video_t2v") &&
+      job.providerTaskIds.length === 0
+    ) {
+      const updatedMs = Date.parse(job.updatedAt);
+      const ageMs = Number.isFinite(updatedMs) ? Date.now() - updatedMs : 40_000;
+      if (ageMs >= 32_000) {
+        const staleBeforeIso = new Date(Date.now() - 31_000).toISOString();
+        const reclaimed = await this.db.reclaimStaleJobForProcessing(
+          jobId,
+          staleBeforeIso,
+          "validating"
+        );
+        if (reclaimed) {
+          await this.submitVideoJob(jobId, { alreadyClaimed: true });
+        }
+      }
       return;
     }
 

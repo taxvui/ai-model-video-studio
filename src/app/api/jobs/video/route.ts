@@ -1,9 +1,15 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
-import type { VideoDuration } from "@/lib/capabilities/matrix";
+import {
+  clampToSupportedVideoDuration,
+  getVideoModelCapability,
+  type VideoAspectRatio,
+  type VideoResolution,
+} from "@/lib/capabilities/matrix";
 import { JobService } from "@/lib/jobs/job-service";
 import { scheduleBackground } from "@/lib/platform/env";
+import { describeKlingCameraMovement } from "@/lib/providers/video/kling-video-provider";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 
 const CreateVideoJobSchema = z.object({
@@ -18,15 +24,7 @@ const CreateVideoJobSchema = z.object({
     .enum(["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"])
     .default("9:16"),
   resolution: z.enum(["720p", "1080p", "4k"]).default("1080p"),
-  durationSeconds: z
-    .union([
-      z.literal(5),
-      z.literal(10),
-      z.literal(15),
-      z.literal(20),
-      z.literal(30),
-    ])
-    .default(5),
+  durationSeconds: z.number().int().min(3).max(30).default(5),
   outputCount: z.number().int().min(1).max(4).default(1),
   nativeAudio: z.boolean().default(false),
   multiShot: z.boolean().default(false),
@@ -61,9 +59,23 @@ export async function POST(req: Request) {
 
   const data = parsed.data;
   const model = data.model || ctx.env.klingVideoModel;
+  const cap = getVideoModelCapability(model);
+  const safeDuration = clampToSupportedVideoDuration(data.durationSeconds, model);
+  const safeAspectRatio: VideoAspectRatio = cap.supportedAspectRatios.includes(
+    data.aspectRatio
+  )
+    ? data.aspectRatio
+    : cap.supportedAspectRatios[0];
+  const safeResolution: VideoResolution = cap.supportedResolutions.includes(
+    data.resolution
+  )
+    ? data.resolution
+    : cap.supportedResolutions[cap.supportedResolutions.length - 1];
 
+  const cameraCue = describeKlingCameraMovement(data.cameraControl);
   const enrichedPrompt = [
     data.prompt.trim(),
+    cameraCue,
     data.modelMotion ? `Subject motion: ${data.modelMotion.trim()}.` : "",
     data.expression ? `Facial expression: ${data.expression.trim()}.` : "",
     data.productInteraction
@@ -86,9 +98,9 @@ export async function POST(req: Request) {
       negativePrompt: data.negativePrompt,
       firstFrameAssetId: data.firstFrameAssetId,
       lastFrameAssetId: data.lastFrameAssetId,
-      aspectRatio: data.aspectRatio,
-      resolution: data.resolution,
-      durationSeconds: data.durationSeconds as VideoDuration,
+      aspectRatio: safeAspectRatio,
+      resolution: safeResolution,
+      durationSeconds: safeDuration,
       outputCount: data.outputCount,
       nativeAudio: data.nativeAudio,
       multiShot: data.multiShot,

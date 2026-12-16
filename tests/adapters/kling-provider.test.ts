@@ -120,4 +120,67 @@ describe("KlingVideoProvider", () => {
     expect(webhookParsed?.status).toBe("failed");
     expect(webhookParsed?.errorMessage).toBe("Safety check blocked");
   });
+
+  it("clamps duration to 3..15s, strips data-URI prefixes, enforces mode=pro for sound=on, adds shot_type for multi_shot, and falls back to kling-v3 on model_name 1201", async () => {
+    const submittedBodies: Array<Record<string, unknown>> = [];
+    let callCount = 0;
+
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      callCount += 1;
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      submittedBodies.push(body);
+
+      if (callCount === 1) {
+        return new Response(
+          JSON.stringify({
+            code: 1201,
+            message: "model_name value 'kling-4.0' is invalid, allowed values: kling-v2-6, kling-v3",
+          }),
+          { status: 400 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({ code: 0, data: { task_id: "kling-v3-task-42" } }),
+        { status: 200 }
+      );
+    });
+
+    const provider = new KlingVideoProvider(
+      "https://api-singapore.klingai.com",
+      { apiKey: "bearer-key-123" },
+      fetchMock as unknown as typeof fetch
+    );
+
+    const sub = await provider.submitVideoTask({
+      model: "kling-4.0",
+      mode: "image2video",
+      prompt: "Editorial model turns toward camera.",
+      firstFrameUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==",
+      aspectRatio: "9:16",
+      resolution: "720p",
+      // Even if a stale payload passed 20, it must clamp to 15 (max allowed on Kling REST v1)
+      durationSeconds: 20 as unknown as 15,
+      nativeAudio: true,
+      multiShot: true,
+      cameraControl: "push_in",
+    });
+
+    expect(sub.taskId).toBe("kling-v3-task-42");
+    expect(submittedBodies).toHaveLength(2);
+    expect(submittedBodies[0].model_name).toBe("kling-4.0");
+    expect(submittedBodies[1].model_name).toBe("kling-v3");
+
+    const finalPayload = submittedBodies[1];
+    expect(finalPayload.duration).toBe("15");
+    expect(finalPayload.image).toBe("/9j/4AAQSkZJRgABAQ==");
+    expect(finalPayload.mode).toBe("pro");
+    expect(finalPayload.sound).toBe("on");
+    expect(finalPayload.multi_shot).toBe(true);
+    expect(finalPayload.shot_type).toBe("intelligence");
+    expect(finalPayload.resolution).toBeUndefined();
+    expect(finalPayload.aspect_ratio).toBeUndefined();
+    expect(finalPayload.camera_control).toBeUndefined();
+    expect(String(finalPayload.prompt)).toContain("dolly push-in");
+  });
 });

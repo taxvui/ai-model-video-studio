@@ -42,7 +42,7 @@ export const GeneratedVideoIdeaItemSchema = z.object({
   cameraAngle: z.string().min(1),
   cameraMovement: z.string().min(1),
   lighting: z.string().min(1),
-  durationSeconds: z.number().int().min(5).max(30),
+  durationSeconds: z.number().int().min(3).max(30),
   recommendedAspectRatio: z.string().min(1),
   promptVi: z.string().min(1),
   promptEn: z.string().min(1),

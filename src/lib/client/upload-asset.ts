@@ -154,8 +154,14 @@ function canvasToBlob(
  * a high-resolution (up to 3072px) alpha-preserving WebP/JPEG so outfit/product
  * details & transparency remain crisp and upload fast on serverless platforms.
  */
-export async function prepareImageFileForUpload(file: File): Promise<File> {
-  const isNativeMime = SERVER_NATIVE_MIMES.has(file.type);
+export async function prepareImageFileForUpload(
+  file: File,
+  opts?: { requirePngOrJpeg?: boolean }
+): Promise<File> {
+  const requirePngOrJpeg = Boolean(opts?.requirePngOrJpeg);
+  const isNativeMime = requirePngOrJpeg
+    ? file.type === "image/png" || file.type === "image/jpeg"
+    : SERVER_NATIVE_MIMES.has(file.type);
   if (isNativeMime && file.size > 0 && file.size <= DIRECT_UPLOAD_MAX_BYTES) {
     return file;
   }
@@ -205,20 +211,34 @@ export async function prepareImageFileForUpload(file: File): Promise<File> {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
-    // WebP preserves full alpha transparency (essential for outfit cutouts) at ~10x smaller size than PNG
-    let outBlob = await canvasToBlob(canvas, "image/webp", 0.92);
+    let outBlob: Blob | null = null;
     let outExt = "webp";
 
-    if (!outBlob || outBlob.type !== "image/webp") {
-      outBlob = await canvasToBlob(canvas, "image/jpeg", 0.92);
+    if (requirePngOrJpeg) {
+      // Kling Image-to-Video strictly accepts PNG/JPG only (not WebP)
+      ctx.save();
+      ctx.globalCompositeOperation = "destination-over";
+      ctx.fillStyle = "#11131a";
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.restore();
+      outBlob = await canvasToBlob(canvas, "image/jpeg", 0.93);
       outExt = "jpg";
-    }
+    } else {
+      // WebP preserves full alpha transparency (essential for outfit cutouts) at ~10x smaller size than PNG
+      outBlob = await canvasToBlob(canvas, "image/webp", 0.92);
+      outExt = "webp";
 
-    if (outBlob && outBlob.size > DIRECT_UPLOAD_MAX_BYTES) {
-      const compactBlob = await canvasToBlob(canvas, "image/webp", 0.84);
-      if (compactBlob && compactBlob.type === "image/webp" && compactBlob.size < outBlob.size) {
-        outBlob = compactBlob;
-        outExt = "webp";
+      if (!outBlob || outBlob.type !== "image/webp") {
+        outBlob = await canvasToBlob(canvas, "image/jpeg", 0.92);
+        outExt = "jpg";
+      }
+
+      if (outBlob && outBlob.size > DIRECT_UPLOAD_MAX_BYTES) {
+        const compactBlob = await canvasToBlob(canvas, "image/webp", 0.84);
+        if (compactBlob && compactBlob.type === "image/webp" && compactBlob.size < outBlob.size) {
+          outBlob = compactBlob;
+          outExt = "webp";
+        }
       }
     }
 
@@ -343,7 +363,11 @@ export async function uploadStudioAsset(params: {
   }
 
   params.onProgress?.(10);
-  const preparedFile = await prepareImageFileForUpload(rawFile);
+  const requirePngOrJpeg =
+    params.kind === "model" || params.kind === "cropped_frame";
+  const preparedFile = await prepareImageFileForUpload(rawFile, {
+    requirePngOrJpeg,
+  });
 
   if (preparedFile.size > MAX_UPLOAD_BYTES_AFTER_OPTIMIZE) {
     throw new Error(
