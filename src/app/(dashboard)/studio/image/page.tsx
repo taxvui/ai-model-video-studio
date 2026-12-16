@@ -113,7 +113,7 @@ export default function ImageStudioPage() {
   const [lens, setLens] = useState("auto_by_pose");
   const [depthOfField, setDepthOfField] = useState("shallow natural optical bokeh");
   const [negativePrompt, setNegativePrompt] = useState(
-    "extra fingers, deformed hands, distorted product label, watermarks, plastic skin, mannequin joints, sketch lines"
+    "short stature, stubby legs, short legs, oversized head, chibi proportions, squat body, extra fingers, deformed hands, distorted product label, watermarks, plastic skin, mannequin joints, sketch lines"
   );
   const [autoVariations, setAutoVariations] = useState(false);
   const [poseLock, setPoseLock] = useState(true);
@@ -608,7 +608,7 @@ export default function ImageStudioPage() {
                 <img
                   src={item.signedUrl}
                   alt={`Result ${item.itemIndex + 1}`}
-                  className="w-full rounded-lg object-cover"
+                  className="w-full rounded-lg bg-black/25 object-contain"
                 />
               ) : (
                 <div className="flex h-40 items-center justify-center text-xs text-[var(--text-secondary)]">

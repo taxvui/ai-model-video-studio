@@ -179,14 +179,14 @@ export function describePoseAngleGeometry(angleKey?: string | null): {
       return {
         angleKey: "side",
         cameraDirective:
-          "STRICT 90-DEGREE LATERAL SIDE-PROFILE VIEWPOINT (camera positioned directly at the side of the subject at 90° azimuth, matching the exact lateral profile silhouette, torso orientation, and limb alignment of the pose reference — DO NOT rotate the subject or camera back toward the front)",
+          "STRICT 90-DEGREE LATERAL SIDE-PROFILE VIEWPOINT (camera positioned directly at the side of the subject at 90° azimuth at waist/hip fashion camera height ~1.0m with a level horizontal optical axis, matching the exact lateral profile silhouette, torso orientation, and limb alignment of the pose reference without downward leg foreshortening — DO NOT rotate the subject or camera back toward the front)",
         recommendedLens: "50mm standard full-frame prime lens",
       };
     case "diagonal":
       return {
         angleKey: "diagonal",
         cameraDirective:
-          "THREE-QUARTER OBLIQUE DIAGONAL VIEWPOINT (~45° camera azimuth relative to the subject, matching the exact oblique shoulder/hip angle, head turn, and depth foreshortening shown in the diagonal pose reference)",
+          "THREE-QUARTER OBLIQUE DIAGONAL VIEWPOINT (~45° camera azimuth relative to the subject at waist/hip fashion camera height ~1.0m with a level horizontal optical axis, matching the exact oblique shoulder/hip angle, head turn, and depth perspective shown in the diagonal pose reference without downward leg compression)",
         recommendedLens: "50mm standard full-frame prime lens",
       };
     case "front":
@@ -194,7 +194,7 @@ export function describePoseAngleGeometry(angleKey?: string | null): {
       return {
         angleKey: norm,
         cameraDirective:
-          "DIRECT FRONTAL CAMERA VIEWPOINT (0° frontal azimuth facing the subject straight-on at the exact camera height and distance depicted in the pose reference)",
+          "DIRECT FRONTAL CAMERA VIEWPOINT (0° frontal azimuth facing the subject straight-on from waist/hip fashion camera height ~1.0m with a level horizontal optical axis so full leg length is preserved without downward foreshortening)",
         recommendedLens: "50mm standard full-frame prime lens",
       };
   }
@@ -216,20 +216,20 @@ export function inferPoseFramingDirective(poseRef?: string): {
     return {
       isFullBody: true,
       framingDirective:
-        "FULL-BODY HEAD-TO-TOE FRAMING: Keep the entire human figure completely visible inside the frame from above the crown of the head / raised hands all the way down to both ankles, feet, and floor contact, matching the scale and margins of the pose reference. NEVER crop at the waist, hips, thighs, or knees.",
+        "FULL-BODY HEAD-TO-TOE FRAMING: Keep the entire tall human figure completely visible inside the frame from above the crown of the head / raised hands all the way down to both ankles, feet, and floor contact with balanced vertical breathing room. NEVER crop at the waist, hips, thighs, or knees, and DO NOT copy the squat doll head-to-body ratio of the drawing mannequin.",
     };
   }
-  if (lower.includes("pose:half_")) {
+  if (lower.includes("pose:half_") || lower.includes("pose:upper")) {
     return {
       isFullBody: false,
       framingDirective:
-        "UPPER/MEDIUM-BODY FRAMING: Match the exact torso/hip crop boundary and subject scale of the pose reference.",
+        "UPPER/MEDIUM-BODY FRAMING: Match the exact torso/hip crop boundary of the pose reference while maintaining slender adult fashion-model head-to-shoulder and torso proportions.",
     };
   }
   return {
     isFullBody: true,
     framingDirective:
-      "STRICT REFERENCE FRAMING: Match the exact head-to-foot crop boundaries, subject scale, and negative space margins shown in the pose reference image.",
+      "STRICT FULL-LENGTH FASHION FRAMING: Keep the complete head-to-toe figure inside the frame with natural headroom and floor margin while upgrading stature to a tall 7.5–8-heads-tall adult fashion model.",
   };
 }
 
@@ -245,30 +245,32 @@ function buildInlineSlotInstruction(
     case "pose":
       return [
         `[Reference Image #${slot} — MASTER POSE, BODY GEOMETRY & CAMERA ANGLE BLUEPRINT (SPATIAL SKELETON ONLY)]:`,
-        "Use this figure/mannequin image ONLY as the 3D structural skeleton, body posture, and camera viewpoint blueprint.",
+        "Use this figure/mannequin image ONLY for 3D joint angles, body posture, and camera viewpoint.",
         `1. CAMERA & PERSPECTIVE: ${cameraDirective}.`,
         `2. FRAMING & SCALE: ${framingDirective}`,
-        "3. ANATOMICAL LOCK: Replicate the exact head tilt and face rotation (follow head center-line crosshairs if drawn), neck angle, shoulder tilt, spine arch, hip contrapposto, left/right arm bends, wrist/hand placement, leg stance, knee bend, and foot position.",
-        "4. ZERO APPEARANCE LEAKAGE: Replace the blank mannequin completely with photorealistic human skin, the exact face from the Facial Identity Reference, and the exact clothing from the Outfit Reference — NEVER render mannequin joints, lines, or blank face.",
+        "3. JOINT ANGLE LOCK: Replicate the exact head tilt and face rotation (follow head center-line crosshairs if drawn), neck angle, shoulder tilt, spine arch, hip contrapposto, left/right arm bends, wrist/hand placement, leg stance, knee bend, and foot placement.",
+        "4. TALL FASHION MODEL PROPORTION UPGRADE (CRITICAL ANTI-SHORT RULE): This 2D/3D drawing mannequin uses stylized comic/doll proportions (~6 heads tall with an oversized oval head and shortened lower legs/calves). DO NOT copy the mannequin's squat head-to-body ratio or short shins! Render a tall, slender adult runway/editorial fashion model (172–178 cm stature, classic 7.5 to 8 heads tall, small proportional head relative to shoulder width, graceful neck, and long, slender, naturally elongated thighs and lower legs/calves).",
+        "5. ZERO APPEARANCE LEAKAGE: Replace the blank mannequin completely with photorealistic human skin, the exact face from the Facial Identity Reference, and the exact clothing from the Outfit Reference — NEVER render mannequin joints, lines, or blank face.",
       ].join(" ");
     case "primary_face":
       return [
         `[Reference Image #${slot} — AUTHORITATIVE 1:1 FACIAL IDENTITY LOCK (DO NOT ALTER FACE; IGNORE ANY CLOTHING IN THIS PORTRAIT)]:`,
         "1. STRICT BIOMETRIC FACE CLONE: Preserve 100% of this exact person's facial identity — exact face & skull shape, forehead/hairline, eyebrow shape, eye geometry & eyelid crease, iris color, nose bridge & tip, philtrum, lip shape & fullness, cheekbones, jawline, chin, skin tone/undertone, and hairstyle/hair color.",
-        "2. DO NOT MODIFY OR GENERICIZE FACE: Never substitute a different person, never average with any other image, and never alter facial proportions.",
+        "2. DO NOT MODIFY OR GENERICIZE FACE: Never substitute a different person, never average with any other image, and never alter facial features.",
         hasDedicatedOutfitRef
           ? "3. DISCARD PORTRAIT CLOTHING: Completely ignore and remove any shirt, collar, neckline, or garment visible below the neck in this portrait — dress the body EXCLUSIVELY in the Outfit Reference."
           : "",
         hasPoseBlueprint
-          ? "4. IGNORE PORTRAIT CROP/CAMERA: Ignore this portrait's tight head-and-shoulders crop and straight-on camera — rotate and scale this exact head naturally onto the body posture and camera angle of Reference Image #1 (Pose Blueprint)."
+          ? "4. IGNORE PORTRAIT CROP/CAMERA: Ignore this portrait's tight head-and-shoulders crop and straight-on camera — rotate and place this exact head naturally onto the body posture and camera angle of Reference Image #1 (Pose Blueprint)."
           : "",
+        "5. HEAD-TO-BODY SCALE CALIBRATION (ANTI-OVERSIZED-HEAD RULE): Because this reference is a tight macro headshot, scale the head down proportionally on the body to a realistic tall fashion-model 1:7.5 to 1:8 head-to-total-height ratio — NEVER render a large head that makes the model look short or petite.",
       ]
         .filter(Boolean)
         .join(" ");
     case "model_body":
       return [
         `[Reference Image #${slot} — MODEL PHYSIQUE${hasDedicatedOutfitRef ? " ONLY (COMPLETELY IGNORE CLOTHING IN THIS PHOTO)" : " & APPEARANCE"}]:`,
-        "Use for body build/physique proportions.",
+        "Use for slender tall adult fashion-model physique proportions (172–178 cm stature, 7.5–8 heads tall, long proportional legs).",
         hasDedicatedOutfitRef
           ? "CRITICAL: COMPLETELY IGNORE AND DISCARD all clothing/garments worn in this image — dress the subject 100% in the Outfit Reference."
           : "Do NOT override the primary Facial Identity Reference if one is provided.",
@@ -276,12 +278,13 @@ function buildInlineSlotInstruction(
     case "outfit":
       return [
         `[Reference Image #${slot} — AUTHORITATIVE 1:1 OUTFIT & GARMENT BLUEPRINT (EXACT DESIGN CLONE — ZERO REDESIGN; IGNORE ANY FACE IN THIS PHOTO)]:`,
-        "1. STRICT 1:1 GARMENT REPRODUCTION: Dress the model in this EXACT outfit with zero creative alteration. Replicate 100% of the garment cut, silhouette, neckline/collar shape, shoulder/sleeve construction, bodice structure, waist seam, skirt/trouser length and pleat/hem geometry, fabric weave/sheen/translucency, exact color hues, print/pattern placement, lace/embroidery/ribbons/buttons/zippers/straps, hosiery/socks, and footwear.",
+        "1. STRICT 1:1 GARMENT REPRODUCTION: Dress the model in this EXACT outfit with zero creative alteration. Replicate 100% of the garment cut, silhouette, neckline/collar shape, shoulder/sleeve construction, bodice structure, waist seam, skirt/trouser cut and pleat/hem style, fabric weave/sheen/translucency, exact color hues, print/pattern placement, lace/embroidery/ribbons/buttons/zippers/straps, hosiery/socks, and footwear.",
         "2. NO DESIGN CHANGES ALLOWED: Do NOT redesign, simplify, modernize, swap fabrics, change colors, add unrequested jackets/belts/accessories, or omit details shown in this outfit reference.",
         "3. STRICT FACE & HEAD EXCLUSION: If a human model, face, head, or hair appears wearing the clothes in this outfit photo, COMPLETELY IGNORE AND DISCARD that person's face, head, and hair — keep 100% of the face and hair from the Facial Identity Reference!",
         hasPoseBlueprint
           ? "4. NATURAL POSE DRAPING ONLY: Ignore the static standing posture of this outfit photo — deform, fold, and perspective-rotate these exact garments naturally onto the 3D limb posture and camera angle of Reference Image #1 (Pose Blueprint)."
           : "",
+        "5. GHOST-MANNEQUIN & FLAT-LAY VERTICAL DECOMPRESSION (CRITICAL ANTI-SHORT-LEGS RULE): E-commerce ghost-mannequin and flat-lay outfit cards (e.g., floating hat + top + mini-skirt + knee-high socks + shoes) artificially compress vertical spacing between the skirt/shorts hem, socks, and shoes so all items fit compactly in one product card (~5-head height). NEVER copy that compressed vertical gap! Fit these exact garments onto a tall 175 cm (7.5–8 heads tall) slender fashion model with full, naturally elongated adult thighs and lower legs.",
       ]
         .filter(Boolean)
         .join(" ");
@@ -340,7 +343,7 @@ export function composeStructuredImagePrompt(
       ? angleGeo.cameraDirective
       : `${angleGeo.cameraDirective}. Additional framing note: ${rawUserCamera}`
     : isGenericCamera
-      ? "Eye-level commercial medium-full shot"
+      ? "Waist-level full-length commercial fashion shot (level horizontal optical axis ~1.0m camera height, elongated natural leg perspective without downward foreshortening)"
       : rawUserCamera;
 
   const rawUserLens = input.lens?.trim() ?? "";
@@ -506,7 +509,7 @@ export function composeStructuredImagePrompt(
     : "commercial";
 
   const sections: string[] = [
-    `Create a ${structuredJson.realismLevel} ${structuredJson.style} ${shotFramingLead} photograph in ${structuredJson.aspectRatio} aspect ratio.`,
+    `Create a ${structuredJson.realismLevel} ${structuredJson.style} ${shotFramingLead} fashion photograph in ${structuredJson.aspectRatio} aspect ratio featuring a tall, slender adult fashion model (172–178 cm stature, classic 7.5-to-8-heads-tall editorial proportions, refined small head-to-shoulder scale, and long graceful legs).`,
   ];
 
   if (hasPoseRef) {
@@ -624,12 +627,22 @@ export function composeStructuredImagePrompt(
   );
 
   sections.push(
+    "ANATOMICAL STATURE & PROPORTION LOCK (NON-NEGOTIABLE ANTI-SHORT / ANTI-STUBBY RULE): Render realistic tall adult runway/commercial model anatomy (172–178 cm / 5'8\"–5'10\", 7.5 to 8 heads tall, long slender thighs and lower legs/calves, natural high waistline, proportional small head-to-shoulder ratio). NEVER inherit 5.5–6 head chibi/doll proportions from the pose mannequin, NEVER paste an oversized macro head from the face portrait, and NEVER compress leg length to match compact ghost-mannequin or flat-lay outfit product cards."
+  );
+
+  sections.push(
     "CRITICAL GUARDRAILS: (1) Never alter, swap, or blend the model's facial identity — if an outfit reference image contains a human face, discard that face completely and keep ONLY the face from the Facial Identity Reference. (2) Never modify, redesign, recolor, simplify, or add/remove pieces from the Outfit Reference design, and never let clothing from the Face Portrait bleed into the outfit. (3) Never render mannequin joints, sketch lines, or headless ghost-mannequin artifacts. (4) Do not fabricate unrequested logos, watermarks, or random text."
   );
 
-  if (structuredJson.negativePrompt) {
-    sections.push(`AVOID: ${structuredJson.negativePrompt}.`);
-  }
+  const antiShortAvoidTerms =
+    angleGeo.angleKey === "high"
+      ? "short stature, stubby legs, short legs, oversized head, big head, chibi/doll proportions, squat compressed torso-to-leg ratio, dwarf proportions"
+      : "short stature, stubby legs, short legs, oversized head, big head, chibi/doll proportions, squat compressed torso-to-leg ratio, dwarf proportions, downward camera tilt foreshortening legs";
+
+  const combinedAvoid = [structuredJson.negativePrompt, antiShortAvoidTerms]
+    .filter(Boolean)
+    .join(", ");
+  sections.push(`AVOID: ${combinedAvoid}.`);
 
   return {
     structuredJson,

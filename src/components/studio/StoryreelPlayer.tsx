@@ -49,6 +49,24 @@ function formatClock(seconds: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function drawVideoFrameContain(
+  ctx: CanvasRenderingContext2D,
+  vid: HTMLVideoElement,
+  canvasWidth: number,
+  canvasHeight: number
+) {
+  const vw = vid.videoWidth || canvasWidth;
+  const vh = vid.videoHeight || canvasHeight;
+  ctx.fillStyle = "#07090f";
+  ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+  const scale = Math.min(canvasWidth / vw, canvasHeight / vh);
+  const dw = vw * scale;
+  const dh = vh * scale;
+  const dx = (canvasWidth - dw) / 2;
+  const dy = (canvasHeight - dh) / 2;
+  ctx.drawImage(vid, dx, dy, dw, dh);
+}
+
 export function StoryreelPlayer({
   items,
   mergedVideos = [],
@@ -421,13 +439,13 @@ export function StoryreelPlayer({
               vid.muted = true;
             }
 
-            // Verify canvas is not CORS-tainted on first frame draw
-            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+            // Verify canvas is not CORS-tainted on first frame draw (aspect-preserving contain, never squash/stretch)
+            drawVideoFrameContain(ctx, vid, canvas.width, canvas.height);
 
             let rafId = 0;
             const renderFrame = () => {
               if (!vid.paused && !vid.ended) {
-                ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+                drawVideoFrameContain(ctx, vid, canvas.width, canvas.height);
                 rafId = requestAnimationFrame(renderFrame);
               }
             };
@@ -447,7 +465,7 @@ export function StoryreelPlayer({
                 );
             });
             cancelAnimationFrame(rafId);
-            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+            drawVideoFrameContain(ctx, vid, canvas.width, canvas.height);
             sourceNode?.disconnect();
             setMergeProgress(Math.round(((i + 1) / readyItems.length) * 95));
           }

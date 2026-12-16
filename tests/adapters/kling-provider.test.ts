@@ -191,6 +191,8 @@ describe("KlingVideoProvider (Modern Path API, 228 Video Effects & Legacy v1)", 
     expect(settings.resolution).toBe("4k");
     expect(settings.dynamic_range).toBe("hdr");
     expect(settings.audio).toBe("native");
+    // When first_frame is attached on /omni-video/*, aspect_ratio MUST be "adaptive" so vertical portraits are never squashed
+    expect(settings.aspect_ratio).toBe("adaptive");
 
     const contents = submittedBody.contents as Array<Record<string, unknown>>;
     expect(contents[0].type).toBe("prompt");

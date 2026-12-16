@@ -110,7 +110,7 @@ export default function VideoStudioPage() {
   );
   const [negativePrompt, setNegativePrompt] = useState(
     draft.videoNegativePrompt ||
-      "blurry face, warped hands, distorted brand logo, flicker"
+      "short stature, stubby legs, oversized head, squashed proportions, vertical compression, blurry face, warped hands, distorted brand logo, flicker"
   );
   const [nativeAudio, setNativeAudio] = useState(true);
   const [multiShot, setMultiShot] = useState(false);
@@ -372,6 +372,33 @@ export default function VideoStudioPage() {
 
   const selectedFirstFrame = availableFrames.find((f) => f.id === firstFrameId);
   const firstFrameRatio = selectedFirstFrame?.metadata?.aspectRatioLabel;
+
+  // Automatically align Video Studio aspectRatio with the selected first frame's native ratio
+  // so Omni/I2V previews and frame dimensions stay consistent without squashing
+  useEffect(() => {
+    if (!selectedFirstFrame || mode === "text2video") return;
+    let detected: VideoAspectRatio | null = null;
+    if (
+      firstFrameRatio &&
+      (["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"] as string[]).includes(
+        firstFrameRatio
+      )
+    ) {
+      detected = firstFrameRatio as VideoAspectRatio;
+    } else if (selectedFirstFrame.width && selectedFirstFrame.height) {
+      const r = selectedFirstFrame.width / selectedFirstFrame.height;
+      if (Math.abs(r - 9 / 16) < 0.08) detected = "9:16";
+      else if (Math.abs(r - 3 / 4) < 0.08) detected = "3:4";
+      else if (Math.abs(r - 1) < 0.08) detected = "1:1";
+      else if (Math.abs(r - 4 / 3) < 0.08) detected = "4:3";
+      else if (Math.abs(r - 16 / 9) < 0.1) detected = "16:9";
+    }
+    if (detected && cap.supportedAspectRatios.includes(detected) && detected !== aspectRatio) {
+      setAspectRatio(detected);
+    }
+    // Only auto-sync when the user changes firstFrameId
+  }, [firstFrameId, selectedFirstFrame?.id]);
+
   const ratioMismatch =
     mode === "image2video" &&
     Boolean(selectedFirstFrame) &&

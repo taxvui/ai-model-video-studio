@@ -860,13 +860,13 @@ export default function HistoryPage() {
                                     <video
                                       src={item.signedUrl!}
                                       controls
-                                      className="aspect-video w-full rounded-lg bg-black"
+                                      className="max-h-80 w-full rounded-lg bg-black object-contain"
                                     />
                                   ) : (
                                     <img
                                       src={item.signedUrl!}
                                       alt="Output"
-                                      className="aspect-[3/4] w-full rounded-lg object-cover"
+                                      className="max-h-80 w-full rounded-lg bg-black/35 object-contain"
                                     />
                                   )}
                                   <div className="mt-1.5 flex flex-wrap gap-1">

@@ -387,12 +387,24 @@ function composeFinalPrompt(
   if (req.prompt.trim()) {
     parts.push(req.prompt.trim());
   }
+  if (req.firstFrameUrl) {
+    parts.push(
+      "Preserve exact tall adult fashion-model body stature (7.5–8 heads tall), slender leg length, small natural head-to-shoulder ratio, and native aspect ratio from the starting frame without vertical compression or foreshortening."
+    );
+  } else {
+    parts.push(
+      "Tall, slender adult fashion model stature (175 cm, 7.5–8 heads tall, long proportional legs, natural head-to-shoulder scale, level waist-height camera perspective)."
+    );
+  }
   if (cameraCue && !req.prompt.toLowerCase().includes(cameraCue.toLowerCase())) {
     parts.push(cameraCue);
   }
-  if (req.negativePrompt?.trim()) {
-    parts.push(`Avoid: ${req.negativePrompt.trim()}.`);
-  }
+  const antiSquashNeg =
+    "short stature, stubby legs, oversized head, vertical compression, squashed aspect ratio";
+  const mergedNeg = [req.negativePrompt?.trim(), antiSquashNeg]
+    .filter(Boolean)
+    .join(", ");
+  parts.push(`Avoid: ${mergedNeg}.`);
   return parts.filter(Boolean).join(" ").slice(0, 12_000);
 }
 
@@ -574,9 +586,16 @@ export class KlingVideoProvider implements VideoProvider {
         .join(" ");
       contents.unshift({ type: "prompt", text: fullPrompt });
 
-      settings.aspect_ratio = cap.supportedAspectRatios.includes(req.aspectRatio)
-        ? req.aspectRatio
-        : "adaptive";
+      // When a first_frame is attached on /omni-video/*, lock aspect_ratio to "adaptive"
+      // so Kling matches the exact pixel dimensions of first_frame and NEVER squashes a
+      // vertical 9:16 or 3:4 model frame into a mismatched 16:9 or 1:1 canvas.
+      if (req.firstFrameUrl) {
+        settings.aspect_ratio = "adaptive";
+      } else {
+        settings.aspect_ratio = cap.supportedAspectRatios.includes(req.aspectRatio)
+          ? req.aspectRatio
+          : "adaptive";
+      }
 
       return {
         endpointPath: `/omni-video/${slug}`,

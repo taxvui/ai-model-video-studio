@@ -84,8 +84,19 @@ describe("Prompt Composer", () => {
     expect(result.finalPromptText).toContain(
       "STRICT POSE, FRAMING & CAMERA ANGLE EXECUTION"
     );
+    expect(result.finalPromptText).toContain("7.5 to 8 heads tall");
+    expect(result.orderedReferenceRefs[0].inlineInstruction).toContain(
+      "TALL FASHION MODEL PROPORTION UPGRADE"
+    );
+    expect(result.orderedReferenceRefs[1].inlineInstruction).toContain(
+      "HEAD-TO-BODY SCALE CALIBRATION"
+    );
+    expect(result.orderedReferenceRefs[2].inlineInstruction).toContain(
+      "GHOST-MANNEQUIN & FLAT-LAY VERTICAL DECOMPRESSION"
+    );
     expect(result.finalPromptText).toContain("NEVER invent extra logos");
     expect(result.finalPromptText).toContain("AVOID: blurry text, extra fingers");
+    expect(result.finalPromptText).toContain("short stature, stubby legs");
   });
 
   it("excludes conflicting atlas:model:* reference when primary_face and outfit are set to prevent face/outfit cross-contamination", () => {
