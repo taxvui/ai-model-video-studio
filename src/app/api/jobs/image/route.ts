@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
 import { JobService } from "@/lib/jobs/job-service";
+import { parseAtlasReference } from "@/lib/media/atlas-urls";
 import { scheduleBackground } from "@/lib/platform/env";
 import {
   composeCharacterSeriesPrompts,
@@ -43,6 +44,7 @@ const CreateImageJobSchema = z.object({
       referenceImages: z.array(z.string()).default([]),
       description: z.string().optional(),
       cameraAngle: z.string().optional(),
+      poseLock: z.boolean().default(true),
     })
     .optional(),
   product: z
@@ -67,8 +69,8 @@ const CreateImageJobSchema = z.object({
     .enum(["photorealistic", "hyperreal", "editorial_film"])
     .default("photorealistic"),
   lighting: z.string().default("Soft diffused commercial key light"),
-  cameraAngle: z.string().default("eye-level medium shot"),
-  lens: z.string().default("85mm f/2.0 portrait prime"),
+  cameraAngle: z.string().default("match_pose_reference"),
+  lens: z.string().default("auto_by_pose"),
   depthOfField: z.string().default("shallow natural bokeh"),
   aspectRatio: z
     .enum(["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"])
@@ -144,11 +146,67 @@ export async function POST(req: Request) {
     }
   }
 
+  // Hydrate Pose & Outfit descriptions from RuiC-PoseAtlas DB metadata so textual cues
+  // reinforce the high-resolution reference blueprints without conflict
+  let hydratedPose = data.pose;
+  if (data.pose && data.pose.referenceImages.length > 0) {
+    const primaryPoseRef = data.pose.referenceImages[0];
+    if (primaryPoseRef.startsWith("atlas:")) {
+      const parsedPose = parseAtlasReference(primaryPoseRef);
+      const poseRecord = await db.getAtlasAssetById(parsedPose.atlasId);
+      if (poseRecord) {
+        const englishPoseName =
+          poseRecord.names?.en || poseRecord.title || poseRecord.externalCode;
+        const stanceCategoryCue = /坐/.test(poseRecord.subCategory)
+          ? "seated/sitting posture"
+          : /卧|躺|趴/.test(poseRecord.subCategory)
+            ? "reclining/lying floor posture"
+            : /跪|蹲/.test(poseRecord.subCategory)
+              ? "kneeling/crouching posture"
+              : "";
+        const atlasDesc = [englishPoseName, stanceCategoryCue]
+          .filter(Boolean)
+          .join(", ");
+        const combinedDesc = [atlasDesc, data.pose.description?.trim()]
+          .filter(Boolean)
+          .join(". ");
+        hydratedPose = {
+          ...data.pose,
+          description: combinedDesc,
+          cameraAngle: parsedPose.angle || data.pose.cameraAngle,
+        };
+      }
+    }
+  }
+
+  let hydratedOutfit = data.outfit;
+  if (data.outfit && data.outfit.referenceImages.length > 0 && !data.outfit.description?.trim()) {
+    const outfitLabels: string[] = [];
+    for (const oRef of data.outfit.referenceImages.slice(0, 3)) {
+      if (!oRef.startsWith("atlas:")) continue;
+      const parsedOutfit = parseAtlasReference(oRef);
+      const outfitRecord = await db.getAtlasAssetById(parsedOutfit.atlasId);
+      if (outfitRecord) {
+        const tagDesc =
+          outfitRecord.styleTags.length > 0
+            ? outfitRecord.styleTags.join(", ")
+            : outfitRecord.names?.en || outfitRecord.title;
+        if (tagDesc) outfitLabels.push(tagDesc);
+      }
+    }
+    if (outfitLabels.length > 0) {
+      hydratedOutfit = {
+        ...data.outfit,
+        description: `Exact garments from reference: ${outfitLabels.join(" + ")}`,
+      };
+    }
+  }
+
   const composeInput = {
     model,
     character: characterInput,
-    outfit: data.outfit,
-    pose: data.pose,
+    outfit: hydratedOutfit,
+    pose: hydratedPose,
     product: data.product,
     scene: data.scene,
     background: data.background,
@@ -178,7 +236,11 @@ export async function POST(req: Request) {
       (c) => ({
         promptText: c.finalPromptText,
         structuredPrompt: c.structuredJson as unknown as Record<string, unknown>,
-        references: c.orderedReferenceRefs.map((r) => ({ ref: r.ref, role: r.role })),
+        references: c.orderedReferenceRefs.map((r) => ({
+          ref: r.ref,
+          role: r.role,
+          inlineInstruction: r.inlineInstruction,
+        })),
       })
     );
   }
@@ -197,6 +259,7 @@ export async function POST(req: Request) {
       references: composed.orderedReferenceRefs.map((r) => ({
         ref: r.ref,
         role: r.role,
+        inlineInstruction: r.inlineInstruction,
       })),
       aspectRatio: data.aspectRatio,
       resolution: data.resolution,
@@ -208,7 +271,7 @@ export async function POST(req: Request) {
         style: data.style,
         realismLevel: data.realismLevel,
         autoVariations: data.autoVariations,
-        poseAngle: data.pose?.cameraAngle?.split("/")[0]?.trim() || undefined,
+        poseAngle: composed.structuredJson.pose.resolvedAngleKey,
       },
     });
 

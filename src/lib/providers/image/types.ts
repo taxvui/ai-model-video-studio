@@ -7,6 +7,7 @@ export interface ImageReferencePayload {
   mimeType: string;
   base64Data: string;
   role: string;
+  inlineInstruction?: string;
 }
 
 export interface GenerateImageRequest {

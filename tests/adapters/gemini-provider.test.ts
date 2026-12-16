@@ -69,7 +69,18 @@ describe("GeminiImageProvider & GeminiTextProvider", () => {
       model: "gemini-nano-banana-3",
       prompt: "Commercial fashion shot",
       references: [
-        { mimeType: "image/png", base64Data: bytesToBase64(pngBytes), role: "primary_face" },
+        {
+          mimeType: "image/png",
+          base64Data: bytesToBase64(pngBytes),
+          role: "pose",
+          inlineInstruction: "[Reference Image #1 — MASTER POSE BLUEPRINT]",
+        },
+        {
+          mimeType: "image/png",
+          base64Data: bytesToBase64(pngBytes),
+          role: "primary_face",
+          inlineInstruction: "[Reference Image #2 — FACIAL IDENTITY SOURCE ONLY]",
+        },
       ],
       aspectRatio: "9:16",
       resolution: "8K",
@@ -83,6 +94,17 @@ describe("GeminiImageProvider & GeminiTextProvider", () => {
     expect(opts.apiVersion).toBe("v1beta");
     expect(opts.timeoutMs).toBe(300_000);
     expect(payload).not.toHaveProperty("max_output_tokens");
+    // Verify interleaved [text, image, text, image, finalPromptText] structure
+    const inputArr = payload.input as Array<{ type: string; text?: string }>;
+    expect(inputArr.map((p) => p.type)).toEqual([
+      "text",
+      "image",
+      "text",
+      "image",
+      "text",
+    ]);
+    expect(inputArr[0].text).toContain("MASTER POSE BLUEPRINT");
+    expect(inputArr[2].text).toContain("FACIAL IDENTITY SOURCE ONLY");
     expect(res.width).toBe(1536);
     expect(res.height).toBe(2752);
     expect(res.mimeType).toBe("image/png");

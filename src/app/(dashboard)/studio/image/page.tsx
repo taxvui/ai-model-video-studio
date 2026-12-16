@@ -103,13 +103,14 @@ export default function ImageStudioPage() {
     "photorealistic" | "hyperreal" | "editorial_film"
   >("photorealistic");
   const [lighting, setLighting] = useState("Soft diffused commercial key light + subtle rim light");
-  const [cameraAngle, setCameraAngle] = useState("eye-level medium three-quarter shot");
-  const [lens, setLens] = useState("85mm f/2.0 portrait prime");
+  const [cameraAngle, setCameraAngle] = useState("match_pose_reference");
+  const [lens, setLens] = useState("auto_by_pose");
   const [depthOfField, setDepthOfField] = useState("shallow natural optical bokeh");
   const [negativePrompt, setNegativePrompt] = useState(
-    "extra fingers, deformed hands, distorted product label, watermarks, plastic skin"
+    "extra fingers, deformed hands, distorted product label, watermarks, plastic skin, mannequin joints, sketch lines"
   );
   const [autoVariations, setAutoVariations] = useState(false);
+  const [poseLock, setPoseLock] = useState(true);
   const [outfitDescription, setOutfitDescription] = useState("");
   const [poseDescription, setPoseDescription] = useState("");
 
@@ -172,8 +173,19 @@ export default function ImageStudioPage() {
       },
       pose: {
         referenceImages: draft.poseRefs.map((p) => p.ref),
-        description: poseDescription,
-        cameraAngle: `${draft.poseAngle} / ${cameraAngle}`,
+        description:
+          poseDescription ||
+          draft.poseRefs
+            .map((p) => p.label.replace(/\s*\([^)]+\)\s*$/, ""))
+            .filter(Boolean)
+            .join("; "),
+        cameraAngle:
+          draft.poseRefs[0]?.angle ||
+          (draft.poseRefs[0]?.ref
+            ? parseAtlasReference(draft.poseRefs[0].ref).angle
+            : undefined) ||
+          draft.poseAngle,
+        poseLock,
       },
       product:
         draft.productName || draft.productRef
@@ -208,6 +220,7 @@ export default function ImageStudioPage() {
     draft,
     outfitDescription,
     poseDescription,
+    poseLock,
     cameraAngle,
     scene,
     background,
@@ -305,16 +318,26 @@ export default function ImageStudioPage() {
         ? Math.max(4, Math.min(10, Math.max(outputCount, draft.poseRefs.length || 4)))
         : outputCount;
 
+      const cycleAngles = ["front", "diagonal", "side", "low", "high"] as const;
       const seriesVariants = seriesMode
-        ? Array.from({ length: effectiveCount }, (_, i) => ({
-            poseRef: draft.poseRefs[i % Math.max(1, draft.poseRefs.length)]?.ref,
-            cameraAngle:
-              i % 3 === 0
-                ? "eye-level medium shot"
-                : i % 3 === 1
-                  ? "three-quarter editorial angle"
-                  : "slight low-angle full look",
-          }))
+        ? Array.from({ length: effectiveCount }, (_, i) => {
+            const chosenChip = draft.poseRefs[i % Math.max(1, draft.poseRefs.length)];
+            if (chosenChip && draft.poseRefs.length === 1 && chosenChip.ref.startsWith("atlas:pose:")) {
+              const parsed = parseAtlasReference(chosenChip.ref);
+              const variantAngle = cycleAngles[i % cycleAngles.length];
+              return {
+                poseRef: formatAtlasReference(parsed.atlasId, variantAngle),
+                cameraAngle: variantAngle,
+              };
+            }
+            const parsedAngle = chosenChip?.ref
+              ? parseAtlasReference(chosenChip.ref).angle
+              : undefined;
+            return {
+              poseRef: chosenChip?.ref,
+              cameraAngle: chosenChip?.angle || parsedAngle || draft.poseAngle,
+            };
+          })
         : undefined;
 
       const res = await fetch("/api/jobs/image", {
@@ -342,7 +365,13 @@ export default function ImageStudioPage() {
           pose: {
             referenceImages: draft.poseRefs.map((p) => p.ref),
             description: poseDescription,
-            cameraAngle: `${draft.poseAngle} / ${cameraAngle}`,
+            cameraAngle:
+              draft.poseRefs[0]?.angle ||
+              (draft.poseRefs[0]?.ref
+                ? parseAtlasReference(draft.poseRefs[0].ref).angle
+                : undefined) ||
+              draft.poseAngle,
+            poseLock,
           },
           product:
             draft.productName || draft.productRef
@@ -781,7 +810,7 @@ export default function ImageStudioPage() {
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold">
                   {locale === "vi" ? "Góc nhìn tư thế" : "Pose View Angle"}
@@ -790,34 +819,71 @@ export default function ImageStudioPage() {
                   value={draft.poseAngle}
                   onChange={(e) => {
                     const nextAngle = e.target.value;
+                    const suffixForFile = nextAngle === "diagonal" ? "diag" : nextAngle;
                     updateDraft({
                       poseAngle: nextAngle,
-                      ...(draft.poseRefs.length === 1 &&
-                      draft.poseRefs[0].ref.startsWith("atlas:pose:")
+                      ...(draft.poseRefs.length > 0
                         ? {
-                            poseRefs: [
-                              {
-                                ...draft.poseRefs[0],
-                                ref: formatAtlasReference(
-                                  parseAtlasReference(draft.poseRefs[0].ref).atlasId,
-                                  nextAngle
-                                ),
+                            poseRefs: draft.poseRefs.map((chip) => {
+                              if (!chip.ref.startsWith("atlas:pose:")) return chip;
+                              const baseId = parseAtlasReference(chip.ref).atlasId;
+                              const baseTitle = chip.label.replace(/\s*\([^)]+\)\s*$/, "");
+                              const nextFullUrl = chip.fullInputUrl
+                                ? chip.fullInputUrl.replace(
+                                    /_(front|high|low|side|diag|diagonal)\.(png|webp|jpg)$/i,
+                                    `_${suffixForFile}.$2`
+                                  )
+                                : chip.fullInputUrl;
+                              return {
+                                ...chip,
+                                ref: formatAtlasReference(baseId, nextAngle),
+                                label: `${baseTitle} (${nextAngle})`,
                                 angle: nextAngle,
-                              },
-                            ],
+                                fullInputUrl: nextFullUrl,
+                              };
+                            }),
                           }
                         : {}),
                     });
                   }}
                   className="studio-input w-full px-3 py-2 text-xs"
                 >
-                  {["front", "high", "low", "side", "diagonal"].map((a) => (
+                  {["front", "diagonal", "side", "high", "low"].map((a) => (
                     <option key={a} value={a}>
-                      {a}
+                      {a === "front"
+                        ? locale === "vi"
+                          ? "front — Chính diện (0°)"
+                          : "front — Frontal (0°)"
+                        : a === "diagonal"
+                          ? locale === "vi"
+                            ? "diagonal — Góc chéo 3/4 (45°)"
+                            : "diagonal — 3/4 Oblique (45°)"
+                          : a === "side"
+                            ? locale === "vi"
+                              ? "side — Góc ngang (90°)"
+                              : "side — Lateral Profile (90°)"
+                            : a === "high"
+                              ? locale === "vi"
+                                ? "high — Góc cao từ trên xuống"
+                                : "high — High-Angle Overhead"
+                              : locale === "vi"
+                                ? "low — Góc thấp từ dưới hất lên"
+                                : "low — Low-Angle Upward"}
                     </option>
                   ))}
                 </select>
               </div>
+              <label className="flex items-center gap-2 self-end rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-200">
+                <input
+                  type="checkbox"
+                  checked={poseLock}
+                  onChange={(e) => setPoseLock(e.target.checked)}
+                />
+                <Lock className="h-3.5 w-3.5 text-emerald-400" />
+                {locale === "vi"
+                  ? "Khóa đúng tư thế & góc chụp"
+                  : "Strict Pose & Camera Lock"}
+              </label>
               <label className="flex items-center gap-2 self-end rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold">
                 <input
                   type="checkbox"
@@ -1042,23 +1108,59 @@ export default function ImageStudioPage() {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">
-                  {locale === "vi" ? "Góc máy" : "Camera Angle"}
+                  {locale === "vi" ? "Góc máy (Camera Angle)" : "Camera Angle"}
                 </label>
-                <input
+                <select
                   value={cameraAngle}
                   onChange={(e) => setCameraAngle(e.target.value)}
                   className="studio-input w-full px-3 py-2 text-xs"
-                />
+                >
+                  <option value="match_pose_reference">
+                    {locale === "vi"
+                      ? "Tự động khớp 100% theo Ảnh Tư thế & Góc nhìn đã chọn (Khuyến nghị)"
+                      : "Strictly match Pose Reference angle & framing 100% (Recommended)"}
+                  </option>
+                  <option value="full-body eye-level commercial shot">
+                    {locale === "vi" ? "Toàn thân ngang tầm mắt (Full-body Eye-level)" : "Full-body Eye-level"}
+                  </option>
+                  <option value="low-angle upward heroic full-body perspective">
+                    {locale === "vi" ? "Góc thấp hất lên (Low-angle Upward)" : "Low-angle Upward"}
+                  </option>
+                  <option value="high-angle overhead downward perspective">
+                    {locale === "vi" ? "Góc cao từ trên xuống (High-angle Overhead)" : "High-angle Overhead"}
+                  </option>
+                  <option value="three-quarter 45-degree diagonal editorial perspective">
+                    {locale === "vi" ? "Góc chéo 3/4 (45° Diagonal)" : "3/4 Diagonal (45°)"}
+                  </option>
+                  <option value="90-degree lateral side profile shot">
+                    {locale === "vi" ? "Góc ngang 90° (Side Profile)" : "90° Side Profile"}
+                  </option>
+                </select>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">
-                  {locale === "vi" ? "Ống kính" : "Lens"}
+                  {locale === "vi" ? "Ống kính (Lens)" : "Lens"}
                 </label>
-                <input
+                <select
                   value={lens}
                   onChange={(e) => setLens(e.target.value)}
                   className="studio-input w-full px-3 py-2 text-xs"
-                />
+                >
+                  <option value="auto_by_pose">
+                    {locale === "vi"
+                      ? "Tự động theo khung hình Tư thế (35mm–50mm toàn thân / không cắt chân)"
+                      : "Auto-matched to Pose framing (35mm–50mm full-body / no leg crop)"}
+                  </option>
+                  <option value="35mm f/1.8 wide-normal full-frame prime">
+                    35mm f/1.8 Full-Body / Environmental
+                  </option>
+                  <option value="50mm f/1.8 standard natural perspective prime">
+                    50mm f/1.8 Standard Natural Perspective
+                  </option>
+                  <option value="85mm f/2.0 portrait prime">
+                    85mm f/2.0 Close-up / Portrait Only
+                  </option>
+                </select>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">

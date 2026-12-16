@@ -83,17 +83,27 @@ export class GeminiImageProvider implements ImageProvider {
     const apiVersion: "v1" | "v1beta" = requiresV1Beta ? "v1beta" : "v1";
     const timeoutMs = req.resolution === "4K" || req.resolution === "8K" ? 300_000 : 120_000;
 
-    const inputParts: Array<Record<string, unknown>> = [
-      ...req.references.map((ref) => ({
+    // Interleave explicit per-image role & spatial-isolation instructions immediately
+    // before each reference image so Nano Banana binds pose/camera vs face vs outfit cleanly
+    const inputParts: Array<Record<string, unknown>> = [];
+    for (let idx = 0; idx < req.references.length; idx += 1) {
+      const ref = req.references[idx];
+      inputParts.push({
+        type: "text",
+        text:
+          ref.inlineInstruction ||
+          `[Reference Image #${idx + 1} — Role: ${ref.role}]`,
+      });
+      inputParts.push({
         type: "image",
         mime_type: ref.mimeType,
         data: ref.base64Data,
-      })),
-      {
-        type: "text",
-        text: req.prompt,
-      },
-    ];
+      });
+    }
+    inputParts.push({
+      type: "text",
+      text: req.prompt,
+    });
 
     const responseFormat: Record<string, unknown> = {
       type: "image",

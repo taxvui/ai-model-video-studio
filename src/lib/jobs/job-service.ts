@@ -32,8 +32,9 @@ import { ssrfSafeFetch } from "@/lib/security/ssrf";
 import { readStreamToBytes, type StorageProvider } from "@/lib/storage/types";
 
 export interface JobReferenceInput {
-  ref: string; // e.g. "atlas:face:f71f980dde3" or "asset:<uuid>"
+  ref: string; // e.g. "atlas:pose:full_sexy_P001@diagonal" or "asset:<uuid>"
   role: string;
+  inlineInstruction?: string;
 }
 
 export interface CreateImageJobInput {
@@ -46,7 +47,7 @@ export interface CreateImageJobInput {
   seriesPrompts?: Array<{
     promptText: string;
     structuredPrompt: Record<string, unknown>;
-    references?: Array<{ ref: string; role: string }>;
+    references?: Array<{ ref: string; role: string; inlineInstruction?: string }>;
   }>;
   negativePrompt?: string;
   references: JobReferenceInput[];
@@ -325,17 +326,31 @@ export class JobService {
       >();
 
       const resolveRefList = async (
-        refs: Array<{ ref?: unknown; role?: unknown }>
+        refs: Array<{ ref?: unknown; role?: unknown; inlineInstruction?: unknown }>
       ): Promise<{
         payloads: ImageReferencePayload[];
-        audit: Array<{ ref: string; role: string; highResSource: string }>;
+        audit: Array<{
+          ref: string;
+          role: string;
+          highResSource: string;
+          inlineInstruction?: string;
+        }>;
       }> => {
         const payloads: ImageReferencePayload[] = [];
-        const audit: Array<{ ref: string; role: string; highResSource: string }> = [];
+        const audit: Array<{
+          ref: string;
+          role: string;
+          highResSource: string;
+          inlineInstruction?: string;
+        }> = [];
         for (const rawRef of refs) {
           const refStr = String(rawRef.ref ?? "");
           if (!refStr) continue;
           const role = String(rawRef.role ?? "reference");
+          const inlineInstruction =
+            typeof rawRef.inlineInstruction === "string" && rawRef.inlineInstruction
+              ? rawRef.inlineInstruction
+              : undefined;
           let cached = resolvedCache.get(refStr);
           if (!cached) {
             const resolved = await this.resolveReferenceBytes(
@@ -354,11 +369,13 @@ export class JobService {
             mimeType: cached.mimeType,
             base64Data: cached.base64Data,
             role,
+            inlineInstruction,
           });
           audit.push({
             ref: refStr,
             role,
             highResSource: cached.resolvedSource,
+            ...(inlineInstruction ? { inlineInstruction } : {}),
           });
         }
         return { payloads, audit };
@@ -376,7 +393,11 @@ export class JobService {
       const seriesPrompts = Array.isArray(job.options.seriesPrompts)
         ? (job.options.seriesPrompts as Array<{
             promptText: string;
-            references?: Array<{ ref: string; role: string }>;
+            references?: Array<{
+              ref: string;
+              role: string;
+              inlineInstruction?: string;
+            }>;
           }>)
         : [];
 

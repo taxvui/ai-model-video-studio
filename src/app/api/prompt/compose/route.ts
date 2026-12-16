@@ -31,6 +31,7 @@ const ComposeSchema = z.object({
       referenceImages: z.array(z.string()).default([]),
       description: z.string().optional(),
       cameraAngle: z.string().optional(),
+      poseLock: z.boolean().default(true),
     })
     .optional(),
   product: z
@@ -55,8 +56,8 @@ const ComposeSchema = z.object({
     .enum(["photorealistic", "hyperreal", "editorial_film"])
     .default("photorealistic"),
   lighting: z.string().default("Soft diffused commercial key light"),
-  cameraAngle: z.string().default("eye-level medium shot"),
-  lens: z.string().default("85mm f/2.0 portrait prime"),
+  cameraAngle: z.string().default("match_pose_reference"),
+  lens: z.string().default("auto_by_pose"),
   depthOfField: z.string().default("shallow natural bokeh"),
   aspectRatio: z.enum(["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"]).default("9:16"),
   resolution: z.enum(["Auto", "1K", "2K", "4K", "8K"]).default("2K"),

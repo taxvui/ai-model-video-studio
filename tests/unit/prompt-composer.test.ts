@@ -53,19 +53,70 @@ describe("Prompt Composer", () => {
     expect(result.structuredJson.character.identityLock).toBe(true);
     expect(result.structuredJson.outfit.outfitLock).toBe(true);
     expect(result.structuredJson.pose.isVisualPostureRefOnly).toBe(true);
+    expect(result.structuredJson.pose.framingDirective).toContain(
+      "FULL-BODY HEAD-TO-TOE FRAMING"
+    );
     expect(result.structuredJson.product.preservePackaging).toBe(true);
+    // Pose blueprint MUST be Slot #1 so Nano Banana locks spatial framing & camera viewpoint first
     expect(result.orderedReferenceRefs.map((r) => r.role)).toEqual([
+      "pose",
       "primary_face",
-      "product",
       "outfit",
       "accessory",
-      "pose",
+      "product",
       "character_approved",
     ]);
-    expect(result.finalPromptText).toContain("PRIMARY FACIAL IDENTITY");
-    expect(result.finalPromptText).toContain("VISUAL POSTURE & COMPOSITION REFERENCE");
+    expect(result.orderedReferenceRefs[0].inlineInstruction).toContain(
+      "MASTER POSE, BODY GEOMETRY & CAMERA ANGLE BLUEPRINT"
+    );
+    expect(result.orderedReferenceRefs[1].inlineInstruction).toContain(
+      "DO NOT COPY ITS CLOSE-UP FRAMING OR EYE-LEVEL CAMERA"
+    );
+    expect(result.orderedReferenceRefs[2].inlineInstruction).toContain(
+      "DO NOT COPY ITS RIGID FRONT-STANDING POSTURE"
+    );
+    expect(result.finalPromptText).toContain(
+      "STRICT POSE, FRAMING & CAMERA ANGLE EXECUTION"
+    );
     expect(result.finalPromptText).toContain("NEVER invent extra logos");
     expect(result.finalPromptText).toContain("AVOID: blurry text, extra fingers");
+  });
+
+  it("maps high/low/side/diagonal @angle tokens to non-contradictory camera geometry and full-body lens", () => {
+    const highShot = composeStructuredImagePrompt({
+      model: "gemini-3-pro-image",
+      character: {
+        referenceImage: "atlas:face:f009cba9893",
+        identityLock: true,
+      },
+      outfit: {
+        referenceImages: ["atlas:outfit:SPR-0001"],
+        outfitLock: true,
+      },
+      pose: {
+        referenceImages: ["atlas:pose:full_sexy_P001@high"],
+        poseLock: true,
+      },
+      scene: "Studio",
+      style: "commercial",
+      realismLevel: "photorealistic",
+      lighting: "Soft key light",
+      // Even if legacy UI sent eye-level / 85mm defaults, Pose Lock overrides contradictions:
+      cameraAngle: "eye-level medium three-quarter shot",
+      lens: "85mm f/2.0 portrait prime",
+      depthOfField: "natural",
+      aspectRatio: "9:16",
+      resolution: "2K",
+    });
+
+    expect(highShot.structuredJson.pose.resolvedAngleKey).toBe("high");
+    expect(highShot.structuredJson.cameraAngle).toContain(
+      "HIGH-ANGLE OVERHEAD CAMERA VIEWPOINT"
+    );
+    expect(highShot.structuredJson.cameraAngle).not.toContain(
+      "eye-level medium three-quarter shot"
+    );
+    expect(highShot.structuredJson.lens).toContain("35mm–50mm");
   });
 
   it("honors manual prompt override and generates character series prompts", () => {
@@ -115,6 +166,7 @@ describe("Prompt Composer", () => {
     expect(series).toHaveLength(4);
     expect(series[0].structuredJson.character.identityLock).toBe(true);
     expect(series[0].structuredJson.outfit.outfitLock).toBe(true);
-    expect(series[1].structuredJson.pose.cameraAngle).toBe("side");
+    expect(series[1].structuredJson.pose.resolvedAngleKey).toBe("side");
+    expect(series[1].structuredJson.pose.cameraAngle).toContain("90-DEGREE LATERAL SIDE-PROFILE");
   });
 });
