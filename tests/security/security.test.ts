@@ -296,5 +296,30 @@ describe("Security Controls", () => {
     expect(prodFail.ok).toBe(false);
     expect(prodFail.errors.join(" ")).toContain("local-fs");
     expect(prodFail.errors.join(" ")).toContain("GEMINI_API_KEY");
+
+    // Vercel preflight rejects sub-daily cron (* * * * *) on Hobby, allows daily (0 3 * * *), and resolves VERCEL_PROJECT_PRODUCTION_URL + auto webhook
+    const vercelSubDailyFail = evaluateDeployPreflight({
+      target: "vercel",
+      env: {},
+      vercelOverrideJson: JSON.stringify({
+        crons: [{ path: "/api/jobs/tick", schedule: "* * * * *" }],
+      }),
+    });
+    expect(vercelSubDailyFail.ok).toBe(false);
+    expect(vercelSubDailyFail.errors.join(" ")).toContain("sub-daily schedule");
+
+    const vercelDailyOk = evaluateDeployPreflight({
+      target: "vercel",
+      env: {},
+    });
+    expect(vercelDailyOk.ok).toBe(true);
+
+    const vercelCtx = await getRuntimeContext({
+      VERCEL_ENV: "production",
+      VERCEL_PROJECT_PRODUCTION_URL: "studio-prod.vercel.app",
+      VERCEL_URL: "studio-git-preview-123.vercel.app",
+    });
+    expect(vercelCtx.env.appUrl).toBe("https://studio-prod.vercel.app");
+    expect(vercelCtx.env.klingEnableWebhook).toBe(true);
   });
 });

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { JobStatus, JobType } from "@/lib/db/types";
 import { JobService } from "@/lib/jobs/job-service";
+import { scheduleBackground } from "@/lib/platform/env";
 
 const ListJobsQuerySchema = z.object({
   jobType: z.enum(["image", "image_series", "video_i2v", "video_t2v"]).optional(),
@@ -112,6 +113,15 @@ export async function GET(req: Request) {
       return { ...activeJob, items, mergedVideos };
     })
   );
+
+  const hasActiveJobs = enriched.some(
+    (j) => !["completed", "failed", "cancelled"].includes(j.status)
+  );
+  if (hasActiveJobs) {
+    await scheduleBackground(() =>
+      new JobService(ctx, db, storage).tickDueJobs()
+    );
+  }
 
   return NextResponse.json({
     ...pageResult,

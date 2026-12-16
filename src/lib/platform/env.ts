@@ -209,10 +209,16 @@ export async function getRuntimeContext(
     storageProvider = "netlify-blobs";
   }
 
+  const vercelProdHost =
+    readVar(mergedBindings, "VERCEL_ENV") !== "preview"
+      ? readVar(mergedBindings, "VERCEL_PROJECT_PRODUCTION_URL")
+      : undefined;
+  const vercelHost = vercelProdHost ?? readVar(mergedBindings, "VERCEL_URL");
+
   const appUrl =
     readVar(mergedBindings, "APP_URL") ??
-    (readVar(mergedBindings, "VERCEL_URL")
-      ? `https://${readVar(mergedBindings, "VERCEL_URL")}`
+    (vercelHost
+      ? `https://${vercelHost.replace(/^https?:\/\//i, "")}`
       : readVar(mergedBindings, "URL") ?? "http://localhost:3000");
 
   const netlifyDbUrl = readVar(mergedBindings, "NETLIFY_DB_URL");
@@ -247,7 +253,9 @@ export async function getRuntimeContext(
     ),
     klingVideoModel: readVar(mergedBindings, "KLING_VIDEO_MODEL") ?? "kling-4.0",
     klingImageModel: readVar(mergedBindings, "KLING_IMAGE_MODEL") ?? "kling-4.0",
-    klingEnableWebhook: readVar(mergedBindings, "KLING_ENABLE_WEBHOOK") === "true",
+    klingEnableWebhook:
+      (readVar(mergedBindings, "KLING_ENABLE_WEBHOOK") ?? "true").toLowerCase() !==
+      "false",
 
     appUrl: appUrl.replace(/\/+$/g, ""),
     appEnv,

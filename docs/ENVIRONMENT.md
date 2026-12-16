@@ -12,7 +12,7 @@ Tất cả các biến bí mật chỉ được đọc ở server runtime thông
 | `KLING_API_BASE_URL` | Không | `https://api-singapore.klingai.com` | Endpoint quốc tế khu vực Singapore của Kling API. |
 | `KLING_VIDEO_MODEL` | Không | `kling-4.0` | Model video mặc định (`kling-4.0`, `kling-4.5-preview`, `kling-4.0-flash`, `kling-v3`, `kling-v3-omni`, `kling-v3-turbo`, `kling-o1`, `kling-v2.6-pro`, `kling-v2.6-std`). |
 | `KLING_IMAGE_MODEL` | Không | `kling-4.0` | Tham chiếu cấu hình ảnh Kling. |
-| `KLING_ENABLE_WEBHOOK` | Không | `false` | Đặt `true` khi `APP_URL` dùng HTTPS công khai để nhận webhook `/api/webhooks/kling` song song với polling. |
+| `KLING_ENABLE_WEBHOOK` | Không | `true` | Mặc định bật (`true`) khi `APP_URL` dùng HTTPS công khai để nhận callback `/api/webhooks/kling` thời gian thực mà không phụ thuộc Cron 1 phút (đặt `false` nếu muốn tắt). |
 | `APP_URL` | Có ở Prod | `http://localhost:3000` | URL HTTPS công khai của ứng dụng (dùng cho webhook, cookie `Secure` và signed media URL). |
 | `APP_ENV` | Không | `development` | `development` \| `preview` \| `production` \| `test`. |
 | `DATABASE_URL` | Có trên Vercel/Netlify | — | Chuỗi kết nối PostgreSQL (hỗ trợ cả `NETLIFY_DB_URL`, `NETLIFY_DATABASE_URL`, `POSTGRES_URL`); để trống khi dùng Cloudflare D1 binding (`DB`) hoặc Local SQLite. |

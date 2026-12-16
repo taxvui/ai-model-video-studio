@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -49,6 +49,60 @@ export function StudioShell({
     resetDraft,
   } = useStudio();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Adaptive app-wide background job ticker: ensures multi-segment Kling videos & stale jobs
+  // advance in real time across all Studio pages even on Vercel Hobby (without 1-minute server cron).
+  useEffect(() => {
+    if (!user || typeof window === "undefined") return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNext = (delayMs: number) => {
+      if (disposed) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void runTick();
+      }, delayMs);
+    };
+
+    const runTick = async () => {
+      if (disposed) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        scheduleNext(30_000);
+        return;
+      }
+      try {
+        const res = await fetch("/api/jobs/tick", {
+          method: "POST",
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const data = (await res.json().catch(() => ({}))) as {
+            processed?: number;
+          };
+          scheduleNext((data.processed ?? 0) > 0 ? 10_000 : 45_000);
+          return;
+        }
+      } catch {
+        // Ignore transient network errors during background heartbeat
+      }
+      scheduleNext(45_000);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        scheduleNext(1_500);
+      }
+    };
+
+    scheduleNext(8_000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [user]);
 
   const navItems = [
     { href: "/", label: t.nav.overview, icon: LayoutDashboard },

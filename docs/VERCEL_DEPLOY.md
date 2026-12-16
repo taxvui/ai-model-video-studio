@@ -24,6 +24,12 @@ Vào **Project Settings → Environment Variables** và khai báo:
 
 ## 3. Lưu ý Quan trọng về Timeout, Cron & Upload Lớn trên Vercel
 - **Function Timeout**: `vercel.json` cấu hình `maxDuration: 60` giây cho `/api/jobs/**`. Tạo video Kling chạy bất đồng bộ (`202 Accepted`) nên không bị vướng timeout; tạo ảnh Gemini `4K` hoặc batch nhiều ảnh tự chia theo từng đợt 2 ảnh/pass qua `advanceImageJobIfStale`.
-- **Vercel Cron**: Gói **Vercel Pro** chạy được Cron mỗi phút (`* * * * *` trên `/api/jobs/tick`). Gói **Vercel Hobby (Free)** chỉ cho phép Cron 1 lần/ngày (`0 0 * * *`) — khi dùng Hobby hãy bật `KLING_ENABLE_WEBHOOK=true` để nhận kết quả Kling qua webhook kết hợp client polling khi mở trang.
+- **Vercel Cron (Tương thích sẵn Vercel Hobby & Pro)**:
+  - `vercel.json` được cấu hình lịch **`0 3 * * *` (1 lần/ngày lúc 03:00 UTC)** để **không bao giờ bị lỗi giới hạn deploy trên gói Vercel Hobby** (`Hobby accounts are limited to daily cron jobs`).
+  - **Cơ chế hoàn tất video theo thời gian thực không phụ thuộc Cron 1 phút**:
+    1. **Auto Kling HTTPS Webhook**: `KLING_ENABLE_WEBHOOK` được bật tự động (`true` mặc định) kèm tự nhận diện domain production công khai `VERCEL_PROJECT_PRODUCTION_URL` — Kling gọi ngay `/api/webhooks/kling` khi render xong từng clip kể cả khi đóng trình duyệt.
+    2. **Adaptive Studio Heartbeat**: Khi mở bất kỳ trang nào trong ứng dụng, `StudioShell` tự động nhịp `/api/jobs/tick` mỗi `10s` khi có job đang chạy (và giảm về `45s` khi rảnh).
+    3. **Next.js 16 `after()` Background Recovery**: Khi mở lại Dashboard hoặc Lịch sử, server tự kích hoạt `tickDueJobs()` ngầm để tải và ghép ngay mọi video đã hoàn tất.
+  - *(Tùy chọn)*: Nếu bạn dùng **Vercel Pro** và muốn bật Cron mỗi phút trong `vercel.json`, đổi `"schedule": "* * * * *"` và đặt `VERCEL_PLAN=pro`; hoặc dùng dịch vụ miễn phí ngoài như `cron-job.org` gọi `GET https://<domain>/api/jobs/tick` kèm header `Authorization: Bearer <CRON_SECRET>`.
 - **Upload dung lượng lớn**: Vercel giới hạn payload mỗi request 4.5 MB; ứng dụng tự động chia chunk ≤ 2.2 MB qua `/api/uploads/chunk` + `/api/uploads/complete` có kiểm tra SHA-256 (hoặc dùng Presigned `PUT` khi cấu hình `STORAGE_PROVIDER=s3`).
 - **Redeploy sau khi đổi ENV**: Bắt buộc bấm **Redeploy** sau mỗi lần cập nhật biến môi trường.

@@ -33,3 +33,7 @@
 ## 6. Lỗi Upload ảnh lớn trên Serverless (`413 Payload Too Large`)
 - **Nguyên nhân**: Proxy của Vercel/Netlify giới hạn body một request ~4.5 MB.
 - **Cách xử lý**: Bộ uploader client (`uploadStudioAsset`) đã tự động tối ưu WebP giữ kênh alpha và tự cắt nhỏ file > 3.2 MB qua `/api/uploads/chunk` + `/api/uploads/complete` kèm kiểm tra SHA-256. Đảm bảo ảnh sau tối ưu ≤ `MAX_UPLOAD_SIZE_MB` (mặc định 20 MB).
+
+## 7. Lỗi Vercel Deploy `Hobby accounts are limited to daily cron jobs`
+- **Nguyên nhân**: Gói Vercel Hobby chỉ cho phép lịch Cron trong `vercel.json` chạy tối đa 1 lần/ngày (cấm biểu thức mỗi phút như `* * * * *`).
+- **Cách xử lý**: `vercel.json` đã được chuẩn hóa sang `"0 3 * * *"` (1 lần/ngày) và `scripts/deploy-check.mjs` tự động chặn biểu thức dưới 1 ngày nếu chưa đặt `VERCEL_PLAN=pro`. Tiến trình video Kling vẫn chạy thời gian thực nhờ Auto Kling HTTPS Webhook (`KLING_ENABLE_WEBHOOK=true` mặc định), nhịp polling thông minh toàn trang trong `StudioShell` và `after()` background recovery.

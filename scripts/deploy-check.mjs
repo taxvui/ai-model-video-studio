@@ -213,20 +213,36 @@ export function evaluateDeployPreflight(options = {}) {
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Vercel Configuration & Migrations
+  // 3. Vercel Configuration & Hobby Cron Frequency Limit Guard
   // ---------------------------------------------------------------------------
   if (target === "all" || target === "vercel") {
     const vercelPath = path.join(root, "vercel.json");
     if (!fs.existsSync(vercelPath)) {
       errors.push("Missing vercel.json");
     } else {
-      const vercelCfg = JSON.parse(fs.readFileSync(vercelPath, "utf8"));
-      if (
-        !vercelCfg.crons ||
-        !Array.isArray(vercelCfg.crons) ||
-        !vercelCfg.crons.some((c) => String(c.path || "").includes("/api/jobs/tick"))
-      ) {
-        errors.push("vercel.json is missing crons configuration for /api/jobs/tick");
+      const vercelCfg = JSON.parse(
+        options.vercelOverrideJson ?? fs.readFileSync(vercelPath, "utf8")
+      );
+      if (Array.isArray(vercelCfg.crons) && vercelCfg.crons.length > 0) {
+        const isProPlan =
+          String(env.VERCEL_PLAN || "").trim().toLowerCase() === "pro";
+        for (const cron of vercelCfg.crons) {
+          const sched = String(cron?.schedule || "").trim();
+          const fields = sched.split(/\s+/);
+          const singleMinute = /^(?:[0-9]|[1-5][0-9])$/.test(fields[0] || "");
+          const singleHour = /^(?:[0-9]|1[0-9]|2[0-3])$/.test(fields[1] || "");
+          const isAtMostDaily = fields.length === 5 && singleMinute && singleHour;
+
+          if (!isAtMostDaily && !isProPlan) {
+            errors.push(
+              `vercel.json cron '${cron?.path || ""}' uses sub-daily schedule '${sched}', which fails deployment on Vercel Hobby (limited to once-per-day cron jobs). Use a daily schedule such as '0 3 * * *' (or set VERCEL_PLAN=pro if deploying to Vercel Pro).`
+            );
+          }
+        }
+      } else {
+        warnings.push(
+          "vercel.json has no crons configured; relying on Kling HTTPS webhooks, adaptive client heartbeat, and external cron."
+        );
       }
     }
   }
