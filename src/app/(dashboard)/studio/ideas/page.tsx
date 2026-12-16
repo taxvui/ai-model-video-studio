@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { uploadStudioAsset } from "@/lib/client/upload-asset";
 import { VIDEO_IDEA_CATEGORIES } from "@/lib/ideas/generator";
 
 interface ProductDTO {
@@ -130,19 +131,28 @@ export default function IdeasStudioPage() {
   async function handleProductImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("kind", "product");
-    fd.append("label", file.name);
-    const res = await fetch("/api/uploads", { method: "POST", body: fd });
-    const data = await res.json();
-    if (res.ok) {
-      setProdAssetId(data.asset.id);
-      pushToast({ kind: "success", title: data.asset.label });
-    } else {
-      pushToast({ kind: "error", title: data.error || "Upload failed" });
+    try {
+      const asset = await uploadStudioAsset({
+        file,
+        kind: "product",
+        label: file.name,
+        locale,
+      });
+      setProdAssetId(asset.id);
+      pushToast({
+        kind: "success",
+        title: locale === "vi" ? "Đã tải ảnh sản phẩm" : "Product image uploaded",
+        description: asset.label,
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Lỗi tải lên" : "Upload failed",
+        description: err instanceof Error ? err.message : "Upload failed",
+      });
+    } finally {
+      e.target.value = "";
     }
-    e.target.value = "";
   }
 
   async function handleCreateProduct(e: React.FormEvent) {

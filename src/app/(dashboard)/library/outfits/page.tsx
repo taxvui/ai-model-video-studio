@@ -5,10 +5,12 @@ import { Lock, Unlock, Upload } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { AtlasBrowser, type UserUploadDTO } from "@/components/library/AtlasBrowser";
 import { useStudio } from "@/components/providers/StudioProvider";
+import { uploadStudioAsset } from "@/lib/client/upload-asset";
 
 export default function OutfitsLibraryPage() {
   const { locale, draft, updateDraft, pushToast } = useStudio();
   const [accessories, setAccessories] = useState<UserUploadDTO[]>([]);
+  const [uploadingAccessory, setUploadingAccessory] = useState(false);
 
   async function loadAccessories() {
     const res = await fetch("/api/uploads?kind=accessory");
@@ -25,19 +27,39 @@ export default function OutfitsLibraryPage() {
   async function uploadAccessory(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("kind", "accessory");
-    fd.append("label", file.name);
-    const res = await fetch("/api/uploads", { method: "POST", body: fd });
-    const data = await res.json();
-    if (res.ok) {
-      pushToast({ kind: "success", title: data.asset.label });
+    setUploadingAccessory(true);
+    try {
+      const asset = await uploadStudioAsset({
+        file,
+        kind: "accessory",
+        label: file.name,
+        locale,
+      });
+      const ref = `asset:${asset.id}`;
+      if (!draft.accessoryRefs.some((a) => a.ref === ref)) {
+        updateDraft({
+          accessoryRefs: [
+            ...draft.accessoryRefs,
+            { ref, label: asset.label, thumbUrl: asset.signedUrl },
+          ],
+        });
+      }
+      pushToast({
+        kind: "success",
+        title: locale === "vi" ? "Đã tải phụ kiện" : "Accessory uploaded",
+        description: asset.label,
+      });
       await loadAccessories();
-    } else {
-      pushToast({ kind: "error", title: data.error || "Upload failed" });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Lỗi tải lên" : "Upload failed",
+        description: err instanceof Error ? err.message : "Upload failed",
+      });
+    } finally {
+      setUploadingAccessory(false);
+      e.target.value = "";
     }
-    e.target.value = "";
   }
 
   return (
@@ -59,10 +81,17 @@ export default function OutfitsLibraryPage() {
           <div className="flex flex-wrap gap-2">
             <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-3 py-2 text-xs font-semibold hover:bg-[var(--bg-elevated)]">
               <Upload className="h-3.5 w-3.5" />
-              {locale === "vi" ? "Tải phụ kiện" : "Upload Accessory"}
+              {uploadingAccessory
+                ? locale === "vi"
+                  ? "Đang tải..."
+                  : "Uploading..."
+                : locale === "vi"
+                  ? "Tải phụ kiện"
+                  : "Upload Accessory"}
               <input
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept="image/png,image/jpeg,image/webp,image/avif,image/*"
+                disabled={uploadingAccessory}
                 className="hidden"
                 onChange={uploadAccessory}
               />

@@ -15,6 +15,7 @@ import { useStudio } from "@/components/providers/StudioProvider";
 import { AspectRatioSelector } from "@/components/studio/AspectRatioSelector";
 import { BatchConfirmDialog } from "@/components/studio/BatchConfirmDialog";
 import { SmartCropPadModal } from "@/components/studio/SmartCropPadModal";
+import { uploadStudioAsset } from "@/lib/client/upload-asset";
 import {
   estimateVideoJobCostUsd,
   getVideoModelCapability,
@@ -158,40 +159,62 @@ export default function VideoStudioPage() {
   async function handleUploadFrame(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("kind", "model");
-    fd.append("label", file.name);
-    const res = await fetch("/api/uploads", { method: "POST", body: fd });
-    const data = await res.json();
-    if (!res.ok) {
-      pushToast({ kind: "error", title: data.error || "Upload failed" });
-      return;
+    try {
+      const asset = await uploadStudioAsset({
+        file,
+        kind: "model",
+        label: file.name,
+        locale,
+      });
+      setFirstFrameId(asset.id);
+      await loadFrames();
+      pushToast({
+        kind: "success",
+        title: locale === "vi" ? "Đã tải First Frame" : "First Frame uploaded",
+        description: asset.label,
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Lỗi tải lên" : "Upload failed",
+        description: err instanceof Error ? err.message : "Upload failed",
+      });
+    } finally {
+      e.target.value = "";
     }
-    setFirstFrameId(data.asset.id);
-    await loadFrames();
-    e.target.value = "";
   }
 
   async function handleCroppedFrameUpload(blob: Blob, width: number, height: number) {
-    const fd = new FormData();
-    fd.append("file", new File([blob], `cropped-${aspectRatio.replace(":", "x")}.png`, { type: "image/png" }));
-    fd.append("kind", "cropped_frame");
-    fd.append("label", `Prepared ${aspectRatio} (${width}x${height})`);
-    const res = await fetch("/api/uploads", { method: "POST", body: fd });
-    const data = await res.json();
-    if (!res.ok) {
-      pushToast({ kind: "error", title: data.error || "Upload failed" });
-      return;
+    try {
+      const file = new File(
+        [blob],
+        `cropped-${aspectRatio.replace(":", "x")}.png`,
+        { type: "image/png" }
+      );
+      const asset = await uploadStudioAsset({
+        file,
+        kind: "cropped_frame",
+        label: `Prepared ${aspectRatio} (${width}x${height})`,
+        locale,
+      });
+      setFirstFrameId(asset.id);
+      updateDraft({
+        videoFirstFrameAssetId: asset.id,
+        videoFirstFrameUrl: asset.signedUrl,
+      });
+      await loadFrames();
+      setCropModalOpen(false);
+      pushToast({
+        kind: "success",
+        title: locale === "vi" ? "Đã chuẩn hóa First Frame" : "First Frame prepared",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Lỗi tải lên" : "Upload failed",
+        description: err instanceof Error ? err.message : "Upload failed",
+      });
     }
-    setFirstFrameId(data.asset.id);
-    updateDraft({ videoFirstFrameAssetId: data.asset.id, videoFirstFrameUrl: data.asset.signedUrl });
-    await loadFrames();
-    setCropModalOpen(false);
-    pushToast({
-      kind: "success",
-      title: locale === "vi" ? "Đã chuẩn hóa First Frame" : "First Frame prepared",
-    });
   }
 
   async function submitVideoJob() {

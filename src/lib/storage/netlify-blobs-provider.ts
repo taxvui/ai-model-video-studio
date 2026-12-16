@@ -25,9 +25,13 @@ export class NetlifyBlobsStorageProvider implements StorageProvider {
         name: this.storeName,
         siteID: this.siteId,
         token: this.authToken,
+        consistency: "strong",
       });
     }
-    return getStore(this.storeName);
+    return getStore({
+      name: this.storeName,
+      consistency: "strong",
+    });
   }
 
   async putObject(input: PutObjectInput): Promise<{ key: string; size?: number }> {

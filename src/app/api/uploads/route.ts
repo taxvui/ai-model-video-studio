@@ -1,20 +1,11 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { apiError, withAuth } from "@/lib/api/http";
 import type { UserAssetKind } from "@/lib/db/types";
-import { parseImageMetadata } from "@/lib/media/image-metadata";
-import { sha256Hex } from "@/lib/security/crypto";
+import {
+  persistValidatedImageUpload,
+  UploadKindEnum,
+} from "@/lib/media/persist-upload";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-
-const UploadKindEnum = z.enum([
-  "face",
-  "model",
-  "outfit",
-  "accessory",
-  "pose",
-  "product",
-  "cropped_frame",
-]);
 
 export async function GET(req: Request) {
   const authRes = await withAuth(req);
@@ -74,49 +65,14 @@ export async function POST(req: Request) {
   }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
-  let meta;
-  try {
-    meta = parseImageMetadata(bytes);
-  } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : "Invalid image file binary",
-      415
-    );
-  }
-
-  const ext =
-    meta.mimeType === "image/png"
-      ? "png"
-      : meta.mimeType === "image/webp"
-        ? "webp"
-        : "jpg";
-  const assetId = crypto.randomUUID();
-  const storageKey = `uploads/${user.id}/${kindParsed.data}/${assetId}.${ext}`;
-  const digest = await sha256Hex(bytes);
-
-  await storage.putObject({
-    key: storageKey,
-    body: bytes,
-    contentType: meta.mimeType,
-  });
-
-  const record = await db.createUserAsset({
-    id: assetId,
+  return persistValidatedImageUpload({
+    bytes,
+    kind: kindParsed.data,
+    label: rawLabel,
+    originalName: file.name,
+    maxUploadSizeMb: ctx.env.maxUploadSizeMb,
     userId: user.id,
-    assetKind: kindParsed.data,
-    label: rawLabel || file.name.slice(0, 80) || `${kindParsed.data}-${assetId.slice(0, 6)}`,
-    mimeType: meta.mimeType,
-    storageKey,
-    width: meta.width ?? null,
-    height: meta.height ?? null,
-    sizeBytes: bytes.byteLength,
-    sha256: digest,
-    metadata: {
-      originalName: file.name.slice(0, 120),
-      aspectRatioLabel: meta.aspectRatioLabel ?? null,
-    },
+    db,
+    storage,
   });
-
-  const signedUrl = await storage.getSignedReadUrl(storageKey, 3600);
-  return NextResponse.json({ asset: { ...record, signedUrl } }, { status: 201 });
 }

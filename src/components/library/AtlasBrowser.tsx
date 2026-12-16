@@ -12,6 +12,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { useStudio, type SelectedReferenceChip } from "@/components/providers/StudioProvider";
+import { uploadStudioAsset } from "@/lib/client/upload-asset";
 import {
   formatAtlasReference,
   parseAtlasReference,
@@ -221,19 +222,34 @@ export function AtlasBrowser({
     if (!file) return;
     setUploading(true);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("kind", kind);
-      fd.append("label", file.name);
-      const res = await fetch("/api/uploads", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Upload failed");
+      const asset = await uploadStudioAsset({
+        file,
+        kind,
+        label: file.name,
+        locale,
+      });
+      const chip: SelectedReferenceChip = {
+        ref: `asset:${asset.id}`,
+        label: asset.label,
+        thumbUrl: asset.signedUrl,
+      };
+      if (kind === "face") {
+        updateDraft({ faceRef: chip });
+      } else if (kind === "model") {
+        updateDraft({ modelRef: chip });
+      } else if (kind === "outfit") {
+        if (!draft.outfitRefs.some((o) => o.ref === chip.ref)) {
+          updateDraft({ outfitRefs: [...draft.outfitRefs, chip] });
+        }
+      } else if (kind === "pose") {
+        if (!draft.poseRefs.some((p) => p.ref === chip.ref)) {
+          updateDraft({ poseRefs: [...draft.poseRefs, chip] });
+        }
       }
       pushToast({
         kind: "success",
         title: locale === "vi" ? "Tải ảnh riêng thành công" : "Custom reference uploaded",
-        description: data.asset.label,
+        description: asset.label,
       });
       await fetchCatalog();
     } catch (err) {
@@ -271,7 +287,8 @@ export function AtlasBrowser({
               : "Upload Custom Reference"}
           <input
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/png,image/jpeg,image/webp,image/avif,image/*"
+            disabled={uploading}
             className="hidden"
             onChange={handleCustomUpload}
           />

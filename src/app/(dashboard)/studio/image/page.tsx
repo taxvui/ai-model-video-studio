@@ -29,6 +29,7 @@ import {
   formatAtlasReference,
   parseAtlasReference,
 } from "@/lib/media/atlas-urls";
+import { readApiJson, uploadStudioAsset } from "@/lib/client/upload-asset";
 import { composeStructuredImagePrompt } from "@/lib/prompt/composer";
 
 interface JobPollItem {
@@ -118,6 +119,7 @@ export default function ImageStudioPage() {
   const [useManualPrompt, setUseManualPrompt] = useState(false);
   const [showBatchConfirm, setShowBatchConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingKind, setUploadingKind] = useState<string | null>(null);
 
   const [activeJob, setActiveJob] = useState<{
     job: JobPollRecord;
@@ -283,32 +285,43 @@ export default function ImageStudioPage() {
   ) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("kind", kind);
-    fd.append("label", file.name);
-    const res = await fetch("/api/uploads", { method: "POST", body: fd });
-    const data = await res.json();
-    if (!res.ok) {
-      pushToast({ kind: "error", title: data.error || "Upload failed" });
-      return;
-    }
-    const chip = {
-      ref: `asset:${data.asset.id}`,
-      label: data.asset.label,
-      thumbUrl: data.asset.signedUrl,
-    };
-    if (kind === "face") updateDraft({ faceRef: chip });
-    if (kind === "outfit") updateDraft({ outfitRefs: [...draft.outfitRefs, chip] });
-    if (kind === "pose") updateDraft({ poseRefs: [...draft.poseRefs, chip] });
-    if (kind === "product") {
-      updateDraft({
-        productRef: chip,
-        productName: draft.productName || file.name,
+    setUploadingKind(kind);
+    try {
+      const asset = await uploadStudioAsset({
+        file,
+        kind,
+        label: file.name,
+        locale,
       });
+      const chip = {
+        ref: `asset:${asset.id}`,
+        label: asset.label,
+        thumbUrl: asset.signedUrl,
+      };
+      if (kind === "face") updateDraft({ faceRef: chip });
+      if (kind === "outfit") updateDraft({ outfitRefs: [...draft.outfitRefs, chip] });
+      if (kind === "pose") updateDraft({ poseRefs: [...draft.poseRefs, chip] });
+      if (kind === "product") {
+        updateDraft({
+          productRef: chip,
+          productName: draft.productName || file.name,
+        });
+      }
+      pushToast({
+        kind: "success",
+        title: locale === "vi" ? "Tải ảnh thành công" : "Upload succeeded",
+        description: asset.label,
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: locale === "vi" ? "Lỗi tải lên" : "Upload failed",
+        description: err instanceof Error ? err.message : "Upload failed",
+      });
+    } finally {
+      setUploadingKind(null);
+      e.target.value = "";
     }
-    pushToast({ kind: "success", title: data.asset.label });
-    e.target.value = "";
   }
 
   async function submitImageGeneration() {
@@ -402,10 +415,14 @@ export default function ImageStudioPage() {
           seriesVariants,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Image generation request failed");
+      const parsedRes = await readApiJson<{
+        job: JobPollRecord & { outputCount: number };
+        items?: JobPollItem[];
+      }>(res, locale);
+      if (!parsedRes.ok || !parsedRes.data) {
+        throw new Error(parsedRes.errorMessage || "Image generation request failed");
       }
+      const data = parsedRes.data;
       setActiveJob({ job: data.job, items: data.items ?? [] });
       pushToast({
         kind: "success",
@@ -583,10 +600,15 @@ export default function ImageStudioPage() {
                 </Link>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
                   <Upload className="h-3.5 w-3.5" />
-                  {t.common.upload}
+                  {uploadingKind === "face"
+                    ? locale === "vi"
+                      ? "Đang tải..."
+                      : "Uploading..."
+                    : t.common.upload}
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept="image/png,image/jpeg,image/webp,image/avif,image/*"
+                    disabled={uploadingKind !== null}
                     className="hidden"
                     onChange={(e) => handleQuickUpload("face", e)}
                   />
@@ -688,10 +710,15 @@ export default function ImageStudioPage() {
                 </Link>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
                   <Upload className="h-3.5 w-3.5" />
-                  {t.common.upload}
+                  {uploadingKind === "outfit"
+                    ? locale === "vi"
+                      ? "Đang tải..."
+                      : "Uploading..."
+                    : t.common.upload}
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept="image/png,image/jpeg,image/webp,image/avif,image/*"
+                    disabled={uploadingKind !== null}
                     className="hidden"
                     onChange={(e) => handleQuickUpload("outfit", e)}
                   />
@@ -712,37 +739,7 @@ export default function ImageStudioPage() {
               <label className="mb-1 block text-xs font-semibold">
                 {locale === "vi" ? "Mô tả chi tiết trang phục bổ sung" : "Additional Outfit Notes"}
               </label>
-              {draft.poseRefs.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {draft.poseRefs.map((p) => (
-                  <span
-                    key={p.ref}
-                    title={p.fullInputUrl || p.ref}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500/15 px-2.5 py-1 text-xs"
-                  >
-                    <span>{p.label}</span>
-                    {p.fullInputUrl && (
-                      <span className="font-mono text-[10px] text-emerald-300">
-                        [{p.fullInputUrl.split("/").pop()}]
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateDraft({
-                          poseRefs: draft.poseRefs.filter((x) => x.ref !== p.ref),
-                        })
-                      }
-                      className="text-rose-300"
-                    >
-                      ✕
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-
-            <textarea
+              <textarea
                 rows={3}
                 value={outfitDescription}
                 onChange={(e) => setOutfitDescription(e.target.value)}
@@ -799,10 +796,15 @@ export default function ImageStudioPage() {
                 </Link>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
                   <Upload className="h-3.5 w-3.5" />
-                  {t.common.upload}
+                  {uploadingKind === "pose"
+                    ? locale === "vi"
+                      ? "Đang tải..."
+                      : "Uploading..."
+                    : t.common.upload}
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp"
+                    accept="image/png,image/jpeg,image/webp,image/avif,image/*"
+                    disabled={uploadingKind !== null}
                     className="hidden"
                     onChange={(e) => handleQuickUpload("pose", e)}
                   />
@@ -948,10 +950,17 @@ export default function ImageStudioPage() {
               <h2 className="text-base font-bold">{t.imageWizard.steps[3]}</h2>
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">
                 <Upload className="h-3.5 w-3.5" />
-                {locale === "vi" ? "Tải ảnh sản phẩm" : "Upload Product"}
+                {uploadingKind === "product"
+                  ? locale === "vi"
+                    ? "Đang tải..."
+                    : "Uploading..."
+                  : locale === "vi"
+                    ? "Tải ảnh sản phẩm"
+                    : "Upload Product"}
                 <input
                   type="file"
-                  accept="image/png,image/jpeg,image/webp"
+                  accept="image/png,image/jpeg,image/webp,image/avif,image/*"
+                  disabled={uploadingKind !== null}
                   className="hidden"
                   onChange={(e) => handleQuickUpload("product", e)}
                 />
