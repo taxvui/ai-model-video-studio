@@ -1375,10 +1375,10 @@ export default function HistoryPage() {
                 <option value="">
                   {locale === "vi" ? "Tất cả loại tác vụ" : "All job types"}
                 </option>
-                <option value="image">Image (Gemini)</option>
-                <option value="image_series">Image Series</option>
-                <option value="video_i2v">Video I2V (Kling)</option>
-                <option value="video_t2v">Video T2V (Kling)</option>
+                <option value="image">Image (Gemini / Kling)</option>
+                <option value="image_series">Image Series (Gemini / Kling)</option>
+                <option value="video_i2v">Video I2V / Omni (Kling / Gemini / Veo)</option>
+                <option value="video_t2v">Video T2V (Kling / Gemini / Veo)</option>
               </select>
 
               <select

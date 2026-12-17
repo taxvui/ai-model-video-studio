@@ -166,6 +166,26 @@ export default function ImageStudioPage() {
   } | null>(null);
 
   const cap = getImageModelCapability(model);
+  const activeEngine = cap.provider;
+  const engineImageModels = useMemo(
+    () =>
+      Object.values(IMAGE_MODEL_CAPABILITIES).filter(
+        (m) => m.provider === activeEngine
+      ),
+    [activeEngine]
+  );
+
+  const handleSelectImageEngine = useCallback(
+    (nextEngine: "gemini" | "kling") => {
+      if (nextEngine === activeEngine) return;
+      if (nextEngine === "kling") {
+        setModel("kling-image-4.0");
+      } else {
+        setModel("gemini-3-pro-image");
+      }
+    },
+    [activeEngine]
+  );
 
   useEffect(() => {
     if (!cap.supportedResolutions.includes(resolution)) {
@@ -290,7 +310,7 @@ export default function ImageStudioPage() {
           { job: data.job, items: data.items ?? [] },
           {
             jobType: seriesMode ? "image_series" : "image",
-            provider: "gemini",
+            provider: getImageModelCapability(data.job.model || model).provider,
             promptText: useManualPrompt
               ? manualOverride
               : composedPreview.finalPromptText,
@@ -520,20 +540,21 @@ export default function ImageStudioPage() {
           { job: data.job, items: data.items ?? [] },
           {
             jobType: seriesMode ? "image_series" : "image",
-            provider: "gemini",
+            provider: cap.provider,
             promptText: useManualPrompt
               ? manualOverride
               : composedPreview.finalPromptText,
           }
         );
       }
+      const engineName = cap.provider === "kling" ? "Kling AI" : "Gemini";
       if (data.job.status === "failed") {
         pushToast({
           kind: "error",
           title:
             locale === "vi"
-              ? "Tác vụ Gemini gặp lỗi"
-              : "Gemini image job failed",
+              ? `Tác vụ ${engineName} gặp lỗi`
+              : `${engineName} image job failed`,
           description: data.job.errorMessage || undefined,
         });
       } else {
@@ -542,11 +563,11 @@ export default function ImageStudioPage() {
           title:
             data.job.status === "completed"
               ? locale === "vi"
-                ? "Đã tạo ảnh Gemini thành công!"
-                : "Gemini image generated!"
+                ? `Đã tạo ảnh ${engineName} thành công!`
+                : `${engineName} image generated!`
               : locale === "vi"
-                ? "Đã khởi tạo tác vụ Gemini"
-                : "Gemini image job queued",
+                ? `Đã khởi tạo tác vụ ${engineName}`
+                : `${engineName} image job queued`,
           description: `${data.job.model} · ${data.job.outputCount} image(s)`,
         });
       }
@@ -921,6 +942,51 @@ export default function ImageStudioPage() {
             </div>
           </div>
         )}
+
+        {/* AI Image Engine Switcher (Google Gemini vs Kling AI) */}
+        <div className="studio-card flex flex-wrap items-center justify-between gap-3 p-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-[var(--text-secondary)]">
+              {locale === "vi" ? "Nền tảng tạo ảnh AI:" : "AI Image Engine:"}
+            </span>
+            <button
+              type="button"
+              onClick={() => handleSelectImageEngine("gemini")}
+              className={`rounded-xl border px-3.5 py-1.5 text-xs font-bold transition ${
+                activeEngine === "gemini"
+                  ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Google Gemini (Nano Banana Pro / 3)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectImageEngine("kling")}
+              className={`rounded-xl border px-3.5 py-1.5 text-xs font-bold transition ${
+                activeEngine === "kling"
+                  ? "border-fuchsia-500 bg-fuchsia-500/20 text-fuchsia-200"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Kling AI Image (4.0 Omni / 3.0 / 2.1 / 1.5)
+            </button>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-[var(--text-secondary)]">Model:</span>
+            <select
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              className="studio-input px-2.5 py-1.5 text-xs font-semibold"
+            >
+              {engineImageModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.displayName}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
 
         {/* 6-Step Progress Bar */}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
@@ -1568,13 +1634,19 @@ export default function ImageStudioPage() {
 
               <div className="grid gap-3 md:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold">Gemini Model</label>
+                  <label className="mb-1 block text-xs font-semibold">
+                    {activeEngine === "kling"
+                      ? locale === "vi"
+                        ? "Model tạo ảnh Kling AI"
+                        : "Kling AI Image Model"
+                      : "Google Gemini Image Model"}
+                  </label>
                   <select
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
                     className="studio-input w-full px-3 py-2 text-xs"
                   >
-                    {Object.values(IMAGE_MODEL_CAPABILITIES).map((m) => (
+                    {engineImageModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.displayName}
                       </option>
@@ -1768,15 +1840,23 @@ export default function ImageStudioPage() {
             type="button"
             disabled={submitting}
             onClick={handleRunClick}
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:bg-indigo-500 disabled:opacity-50"
+            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold text-white shadow disabled:opacity-50 ${
+              activeEngine === "kling"
+                ? "bg-fuchsia-600 hover:bg-fuchsia-500"
+                : "bg-indigo-600 hover:bg-indigo-500"
+            }`}
           >
             {submitting ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <CheckCircle2 className="h-4 w-4" />
             )}
-            {t.imageWizard.generateBtn} (~$
-            {estimateImageJobCostUsd(model, resolution, outputCount).toFixed(2)})
+            {activeEngine === "kling"
+              ? locale === "vi"
+                ? "Tạo ảnh với Kling AI"
+                : "Generate with Kling AI"
+              : t.imageWizard.generateBtn}{" "}
+            (~${estimateImageJobCostUsd(model, resolution, outputCount).toFixed(2)})
           </button>
         </div>
       </div>

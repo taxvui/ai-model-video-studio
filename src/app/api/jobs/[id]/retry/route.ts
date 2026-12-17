@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { apiError, withAuth } from "@/lib/api/http";
-import type { VideoMode } from "@/lib/capabilities/matrix";
+import {
+  getImageModelCapability,
+  getVideoModelCapability,
+  type VideoMode,
+} from "@/lib/capabilities/matrix";
 import { JobService } from "@/lib/jobs/job-service";
 import {
   extractInlineAssetDataUrl,
@@ -26,10 +30,14 @@ export async function POST(
   if (!found) return apiError("Job not found", 404);
 
   const isImage = found.job.jobType === "image" || found.job.jobType === "image_series";
-  if (isImage && !ctx.env.geminiApiKey) {
+  const effectiveProvider = isImage
+    ? getImageModelCapability(found.job.model).provider
+    : getVideoModelCapability(found.job.model).provider;
+
+  if (effectiveProvider === "gemini" && !ctx.env.geminiApiKey) {
     return apiError("GEMINI_API_KEY is not configured on the server.", 503);
   }
-  if (!isImage && !ctx.env.klingApiKey) {
+  if (effectiveProvider === "kling" && !ctx.env.klingApiKey) {
     return apiError("KLING_API_KEY is not configured on the server.", 503);
   }
 

@@ -113,12 +113,18 @@ export const ASPECT_RATIO_SPECS: Record<ImageAspectRatio, AspectRatioSpec> = {
   },
 };
 
+export type ImageProviderKind = "gemini" | "kling";
+export type VideoProviderKind = "kling" | "gemini";
+export type KlingImageEndpointMode = "omni_image" | "generations";
+
 export interface ImageModelCapability {
   id: string;
   displayName: string;
-  provider: "gemini";
+  provider: ImageProviderKind;
   primaryApi: GeminiApiSurface;
   apiVersion: "v1" | "v1beta";
+  klingEndpointMode?: KlingImageEndpointMode;
+  klingModelName?: string;
   supportsGenerateContent: boolean;
   supportsInteractions: boolean;
   supportsImageOutput: true;
@@ -235,6 +241,106 @@ export const IMAGE_MODEL_CAPABILITIES: Record<string, ImageModelCapability> = {
     estimatedCostPerImageUsd: { Auto: 0.015, "1K": 0.015, "2K": 0.025, "4K": 0, "8K": 0 },
     notesVi: "Sử dụng Interactions API (v1): phác thảo cực nhanh, tiết kiệm chi phí, tối đa 2K.",
     notesEn: "Routed via Interactions API (v1): ultra-fast cost-efficient drafts, up to 2K.",
+  },
+  "kling-image-4.0": {
+    id: "kling-image-4.0",
+    displayName: "Kling Image 4.0 · Omni Multi-Ref 4K",
+    provider: "kling",
+    primaryApi: "generate_content",
+    apiVersion: "v1",
+    klingEndpointMode: "omni_image",
+    klingModelName: "kling-4.0",
+    supportsGenerateContent: false,
+    supportsInteractions: false,
+    supportsImageOutput: true,
+    supportsStructuredJson: false,
+    supportedAspectRatios: ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"],
+    supportedResolutions: ["Auto", "1K", "2K", "4K"],
+    supports8K: false,
+    maxReferenceImages: 10,
+    maxHighFidelityRefs: 6,
+    supportsMultiImageInSingleRequest: false,
+    supportsPngOutput: true,
+    estimatedCostPerImageUsd: { Auto: 0.035, "1K": 0.035, "2K": 0.055, "4K": 0.09, "8K": 0 },
+    notesVi:
+      "Kling AI Omni Image 4.0 qua KLING_API_KEY: kết hợp tới 10 ảnh tham chiếu (Khuôn mặt, Trang phục, Tư thế, Sản phẩm) với thẻ <<<image_N>>> và xuất tới 4K.",
+    notesEn:
+      "Kling AI Omni Image 4.0 via KLING_API_KEY: combines up to 10 reference images (Face, Outfit, Pose, Product) via <<<image_N>>> role tags up to 4K.",
+  },
+  "kling-v3-omni-image": {
+    id: "kling-v3-omni-image",
+    displayName: "Kling 3.0 Omni Image · Multi-Ref 4K",
+    provider: "kling",
+    primaryApi: "generate_content",
+    apiVersion: "v1",
+    klingEndpointMode: "omni_image",
+    klingModelName: "kling-v3-omni",
+    supportsGenerateContent: false,
+    supportsInteractions: false,
+    supportsImageOutput: true,
+    supportsStructuredJson: false,
+    supportedAspectRatios: ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"],
+    supportedResolutions: ["Auto", "1K", "2K", "4K"],
+    supports8K: false,
+    maxReferenceImages: 10,
+    maxHighFidelityRefs: 5,
+    supportsMultiImageInSingleRequest: false,
+    supportsPngOutput: true,
+    estimatedCostPerImageUsd: { Auto: 0.03, "1K": 0.03, "2K": 0.05, "4K": 0.08, "8K": 0 },
+    notesVi:
+      "Kling 3.0 Omni Image (/v1/images/omni-image): tương thích mọi khóa KLING_API_KEY (Bearer & AK:SK), hỗ trợ tối đa 10 ảnh tham chiếu và độ phân giải 4K.",
+    notesEn:
+      "Kling 3.0 Omni Image (/v1/images/omni-image): compatible with both Bearer & AK:SK Kling keys, up to 10 reference images and 4K output.",
+  },
+  "kling-v2-1": {
+    id: "kling-v2-1",
+    displayName: "Kling Image 2.1 · Fashion & Portrait 2K",
+    provider: "kling",
+    primaryApi: "generate_content",
+    apiVersion: "v1",
+    klingEndpointMode: "generations",
+    klingModelName: "kling-v2-1",
+    supportsGenerateContent: false,
+    supportsInteractions: false,
+    supportsImageOutput: true,
+    supportsStructuredJson: false,
+    supportedAspectRatios: ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"],
+    supportedResolutions: ["Auto", "1K", "2K"],
+    supports8K: false,
+    maxReferenceImages: 4,
+    maxHighFidelityRefs: 4,
+    supportsMultiImageInSingleRequest: false,
+    supportsPngOutput: false,
+    estimatedCostPerImageUsd: { Auto: 0.02, "1K": 0.02, "2K": 0.035, "4K": 0, "8K": 0 },
+    notesVi:
+      "Kling Image 2.1 (/v1/images/generations & multi-image2image): tối ưu chân dung người mẫu thời trang sắc nét tới 2K, hỗ trợ tới 4 ảnh chủ thể.",
+    notesEn:
+      "Kling Image 2.1 (/v1/images/generations & multi-image2image): crisp fashion editorial portraits up to 2K with up to 4 subject references.",
+  },
+  "kling-v1-5": {
+    id: "kling-v1-5",
+    displayName: "Kling Image 1.5 · Face Reference Lock",
+    provider: "kling",
+    primaryApi: "generate_content",
+    apiVersion: "v1",
+    klingEndpointMode: "generations",
+    klingModelName: "kling-v1-5",
+    supportsGenerateContent: false,
+    supportsInteractions: false,
+    supportsImageOutput: true,
+    supportsStructuredJson: false,
+    supportedAspectRatios: ["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"],
+    supportedResolutions: ["Auto", "1K", "2K"],
+    supports8K: false,
+    maxReferenceImages: 1,
+    maxHighFidelityRefs: 1,
+    supportsMultiImageInSingleRequest: false,
+    supportsPngOutput: false,
+    estimatedCostPerImageUsd: { Auto: 0.015, "1K": 0.015, "2K": 0.025, "4K": 0, "8K": 0 },
+    notesVi:
+      "Kling Image 1.5 (/v1/images/generations): chuyên khóa nhận diện 1 ảnh khuôn mặt (image_reference=face) nhanh và tiết kiệm.",
+    notesEn:
+      "Kling Image 1.5 (/v1/images/generations): specialized single-face identity reference (image_reference=face), fast and economical.",
   },
 };
 
@@ -381,12 +487,16 @@ export function resolveGeminiModelRouting(modelId: string): ResolvedGeminiModelR
 }
 
 export type KlingApiProtocol = "modern" | "legacy_v1" | "effects";
+export type VideoApiProtocol =
+  | KlingApiProtocol
+  | "gemini_interactions"
+  | "veo_lro";
 
 export interface VideoModelCapability {
   id: string;
   displayName: string;
-  provider: "kling";
-  apiProtocol: KlingApiProtocol;
+  provider: VideoProviderKind;
+  apiProtocol: VideoApiProtocol;
   modernSlug?: string;
   legacyModelName?: string;
   legacyImpliedMode?: "std" | "pro";
@@ -751,12 +861,120 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     notesVi: "Bản tiêu chuẩn tiết kiệm (720p, 5–10s/pass, nối cảnh tới 60s).",
     notesEn: "Cost-effective standard model (720p, 5–10s/pass, up to 60s sequence).",
   },
+  "gemini-omni-1.2-flash": {
+    id: "gemini-omni-1.2-flash",
+    displayName: "Gemini Omni 1.2 Flash (Native 15s · 4K · Audio · Multi-Ref)",
+    provider: "gemini",
+    apiProtocol: "gemini_interactions",
+    supportedModes: ["image2video", "omni", "text2video"],
+    supportedAspectRatios: ["9:16", "16:9"],
+    firstFrameLocksAspectRatioOnI2V: false,
+    supportedResolutions: ["720p", "1080p", "4k"],
+    supportedDurations: rangeInts(3, 15),
+    minSinglePassDuration: 3,
+    maxSinglePassDuration: 15,
+    maxTotalDuration: 60,
+    supportsNativeAudio: true,
+    supportsMultiShot: true,
+    supportsTailFrame: true,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: true,
+    supportsHdr: false,
+    supportsCameraControl: true,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["model", "background", "store", "input", "response_format"],
+    estimatedCostPerSecondUsd: { "480p": 0.03, "720p": 0.04, "1080p": 0.07, "4k": 0.14 },
+    notesVi:
+      "Model tạo video chủ lực mới nhất trên Gemini API (Interactions v1beta): 3–15s/cảnh (nối cảnh Storyreel tới 60s), 720p/1080p/4K, tự sinh âm thanh gốc, First+Last Frame (3–10s) và tới 6 ảnh tham chiếu.",
+    notesEn:
+      "Google's flagship Gemini API video model (Interactions v1beta): 3–15s native per pass (up to 60s Storyreel), 720p/1080p/4K, native audio, First+Last frame (3–10s), and up to 6 reference images.",
+  },
+  "veo-3.1-generate-001": {
+    id: "veo-3.1-generate-001",
+    displayName: "Google Veo 3.1 (Cinematic 8s/Act · 4K · Native Audio)",
+    provider: "gemini",
+    apiProtocol: "veo_lro",
+    supportedModes: ["image2video", "omni", "text2video"],
+    supportedAspectRatios: ["9:16", "16:9"],
+    firstFrameLocksAspectRatioOnI2V: false,
+    supportedResolutions: ["720p", "1080p", "4k"],
+    supportedDurations: [4, 6, 8],
+    minSinglePassDuration: 4,
+    maxSinglePassDuration: 8,
+    maxTotalDuration: 60,
+    supportsNativeAudio: true,
+    supportsMultiShot: false,
+    supportsTailFrame: true,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: true,
+    supportsHdr: false,
+    supportsCameraControl: true,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["instances", "parameters"],
+    estimatedCostPerSecondUsd: { "480p": 0.15, "720p": 0.2, "1080p": 0.4, "4k": 0.6 },
+    notesVi:
+      "Google Veo 3.1 chuẩn điện ảnh qua GEMINI_API_KEY (:predictLongRunning): 4s/6s/8s ở 720p hoặc 8s/cảnh ở 1080p/4K (nối cảnh Storyreel tới 60s), hỗ trợ First+Last Frame, tới 3 ảnh tham chiếu & âm thanh gốc.",
+    notesEn:
+      "Google Veo 3.1 cinematic video via GEMINI_API_KEY (:predictLongRunning): 4s/6s/8s at 720p or 8s/pass at 1080p/4K (up to 60s Storyreel), First+Last frame, up to 3 reference images & native audio.",
+  },
+  "veo-3.1-fast-generate-001": {
+    id: "veo-3.1-fast-generate-001",
+    displayName: "Google Veo 3.1 Fast (Rapid 8s/Act · 4K · Native Audio)",
+    provider: "gemini",
+    apiProtocol: "veo_lro",
+    supportedModes: ["image2video", "omni", "text2video"],
+    supportedAspectRatios: ["9:16", "16:9"],
+    firstFrameLocksAspectRatioOnI2V: false,
+    supportedResolutions: ["720p", "1080p", "4k"],
+    supportedDurations: [4, 6, 8],
+    minSinglePassDuration: 4,
+    maxSinglePassDuration: 8,
+    maxTotalDuration: 60,
+    supportsNativeAudio: true,
+    supportsMultiShot: false,
+    supportsTailFrame: true,
+    supportsMiddleFrames: false,
+    supportsOmniRefs: true,
+    supportsHdr: false,
+    supportsCameraControl: true,
+    supportsMultiVideoInSingleRequest: false,
+    allowedPayloadFields: ["instances", "parameters"],
+    estimatedCostPerSecondUsd: { "480p": 0.1, "720p": 0.15, "1080p": 0.15, "4k": 0.35 },
+    notesVi:
+      "Google Veo 3.1 Fast: tốc độ render nhanh, chi phí tiết kiệm, hỗ trợ 720p/1080p/4K (8s/cảnh ở 1080p/4K, nối cảnh tới 60s), First+Last Frame & âm thanh gốc.",
+    notesEn:
+      "Google Veo 3.1 Fast: rapid generation and lower cost, 720p/1080p/4K (8s/pass at 1080p/4K, up to 60s Storyreel), First+Last frame & native audio.",
+  },
+};
+
+const KLING_IMAGE_MODEL_ALIASES: Record<string, string> = {
+  "kling-4.0": "kling-image-4.0",
+  "kling-image-o1": "kling-v3-omni-image",
+  "kling-3.0-omni": "kling-v3-omni-image",
+  "kling-v2": "kling-v2-1",
+};
+
+const GEMINI_VIDEO_MODEL_ALIASES: Record<string, string> = {
+  "veo-3.1": "veo-3.1-generate-001",
+  "veo-3.1-fast": "veo-3.1-fast-generate-001",
+  "veo-3.1-generate-preview": "veo-3.1-generate-001",
+  "veo-3.1-fast-generate-preview": "veo-3.1-fast-generate-001",
 };
 
 export function getImageModelCapability(modelId: string): ImageModelCapability {
   const cleanId = modelId.trim().replace(/^models\//, "");
-  const known = IMAGE_MODEL_CAPABILITIES[cleanId];
+  const aliased = KLING_IMAGE_MODEL_ALIASES[cleanId] ?? cleanId;
+  const known = IMAGE_MODEL_CAPABILITIES[aliased];
   if (known) return known;
+
+  if (cleanId.toLowerCase().startsWith("kling-")) {
+    return {
+      ...IMAGE_MODEL_CAPABILITIES["kling-image-4.0"],
+      id: cleanId,
+      displayName: cleanId,
+      klingModelName: cleanId,
+    };
+  }
 
   const routing = resolveGeminiModelRouting(cleanId);
   return {
@@ -771,13 +989,30 @@ export function getImageModelCapability(modelId: string): ImageModelCapability {
 }
 
 export function getVideoModelCapability(modelId: string): VideoModelCapability {
-  return (
-    VIDEO_MODEL_CAPABILITIES[modelId] ?? {
-      ...VIDEO_MODEL_CAPABILITIES["kling-4.0"],
-      id: modelId,
-      displayName: modelId,
-    }
-  );
+  const cleanId = modelId.trim().replace(/^models\//, "");
+  const aliased = GEMINI_VIDEO_MODEL_ALIASES[cleanId] ?? cleanId;
+  if (VIDEO_MODEL_CAPABILITIES[aliased]) {
+    return VIDEO_MODEL_CAPABILITIES[aliased];
+  }
+  if (cleanId.toLowerCase().startsWith("veo-")) {
+    return {
+      ...VIDEO_MODEL_CAPABILITIES["veo-3.1-generate-001"],
+      id: cleanId,
+      displayName: cleanId,
+    };
+  }
+  if (cleanId.toLowerCase().startsWith("gemini-")) {
+    return {
+      ...VIDEO_MODEL_CAPABILITIES["gemini-omni-1.2-flash"],
+      id: cleanId,
+      displayName: cleanId,
+    };
+  }
+  return {
+    ...VIDEO_MODEL_CAPABILITIES["kling-4.0"],
+    id: cleanId,
+    displayName: cleanId,
+  };
 }
 
 /**
@@ -900,6 +1135,8 @@ export function planVideoSequenceSegments(params: {
   model: string;
   mode: VideoMode;
   totalDurationSeconds: number;
+  resolution?: VideoResolution;
+  hasTailFrame?: boolean;
   effectScenes?: string[];
   combineEffectsWithModel?: boolean;
 }): PlannedVideoSegment[] {
@@ -912,9 +1149,9 @@ export function planVideoSequenceSegments(params: {
 
   const rawSegments: Array<Omit<PlannedVideoSegment, "segmentIndex" | "totalSegments">> = [];
 
-  // 1. Pure Effects Mode: stack 1..12 Effect Templates (each 5s, up to 60s total).
+  // 1. Pure Effects Mode: stack 1..12 Kling Effect Templates (each 5s, up to 60s total).
   // Respects totalDurationSeconds explicitly: e.g. 1 effect + 60s => 12 verified 5s tasks.
-  if (params.mode === "effects") {
+  if (params.mode === "effects" && cap.provider === "kling") {
     const scenes =
       cleanEffects.length > 0
         ? cleanEffects
@@ -982,7 +1219,11 @@ export function planVideoSequenceSegments(params: {
     params.model,
     params.mode
   );
-  if (params.combineEffectsWithModel && cleanEffects.length > 0) {
+  if (
+    cap.provider === "kling" &&
+    params.combineEffectsWithModel &&
+    cleanEffects.length > 0
+  ) {
     const maxEffectsAllowed = Math.min(
       cleanEffects.length,
       Math.max(
@@ -1015,23 +1256,47 @@ export function planVideoSequenceSegments(params: {
     }
   }
 
-  // 3. Split remainingDuration (up to 60s) into native single-pass durations supported by the chosen Kling model
-  const maxPass = cap.maxSinglePassDuration;
-  const actCount = Math.max(1, Math.ceil(remainingDuration / maxPass));
-  const actDurations: number[] = [];
-
-  let left = remainingDuration;
-  for (let i = 0; i < actCount; i += 1) {
-    const slotsLeft = actCount - i;
-    const target = Math.round(left / slotsLeft);
-    const snapped = clampToSupportedVideoDuration(target, params.model);
-    actDurations.push(snapped);
-    left = Math.max(cap.minSinglePassDuration, left - snapped);
-  }
-
+  // 3. Split remainingDuration (up to 60s) into native single-pass durations supported by the chosen model
   const effectiveGenMode: VideoMode = cap.supportedModes.includes(params.mode)
     ? params.mode
     : cap.supportedModes[0];
+
+  const veoRequires8sPerPass =
+    cap.apiProtocol === "veo_lro" &&
+    (params.resolution === "1080p" ||
+      params.resolution === "4k" ||
+      effectiveGenMode === "omni");
+
+  const actDurations: number[] = [];
+  if (veoRequires8sPerPass) {
+    // Google Veo 3.1 API enforces durationSeconds = 8 whenever resolution is 1080p/4K or referenceImages are attached
+    const veoActCount = Math.min(
+      Math.floor((cap.maxTotalDuration || MAX_TOTAL_VIDEO_DURATION_SECONDS) / 8),
+      Math.max(1, Math.round(remainingDuration / 8))
+    );
+    for (let i = 0; i < veoActCount; i += 1) {
+      actDurations.push(8);
+    }
+  } else {
+    // Gemini Omni 1.2 Flash supports 3-10s per pass when both First + Last frames are attached (3-15s otherwise)
+    const maxPass =
+      cap.apiProtocol === "gemini_interactions" && params.hasTailFrame
+        ? Math.min(cap.maxSinglePassDuration, 10)
+        : cap.maxSinglePassDuration;
+    const actCount = Math.max(1, Math.ceil(remainingDuration / maxPass));
+
+    let left = remainingDuration;
+    for (let i = 0; i < actCount; i += 1) {
+      const slotsLeft = actCount - i;
+      const target = Math.min(maxPass, Math.round(left / slotsLeft));
+      const snapped = Math.min(
+        maxPass,
+        clampToSupportedVideoDuration(target, params.model)
+      );
+      actDurations.push(snapped);
+      left = Math.max(cap.minSinglePassDuration, left - snapped);
+    }
+  }
 
   actDurations.forEach((dur, actIdx) => {
     const totalActs = actDurations.length;
@@ -1119,6 +1384,7 @@ export function buildVerifiedVideoRenderPlan(params: {
   resolution: VideoResolution;
   totalDurationSeconds: number;
   outputCount: number;
+  hasTailFrame?: boolean;
   effectScenes?: string[];
   combineEffectsWithModel?: boolean;
   maxSubtasksPerJob?: number;
@@ -1128,6 +1394,8 @@ export function buildVerifiedVideoRenderPlan(params: {
   const segmentsPerVariation = planVideoSequenceSegments({
     model: params.model,
     mode: params.mode,
+    resolution: params.resolution,
+    hasTailFrame: params.hasTailFrame,
     totalDurationSeconds: params.totalDurationSeconds,
     effectScenes: params.effectScenes,
     combineEffectsWithModel:
@@ -1184,14 +1452,16 @@ export function validateImageJobCapabilities(params: {
   referenceImageCount: number;
   maxImageCountLimit: number;
 }): { ok: boolean; errors: string[] } {
-  const routing = resolveGeminiModelRouting(params.model);
   const cap = getImageModelCapability(params.model);
   const errors: string[] = [];
 
-  if (!routing.supportsImageOutput) {
-    errors.push(
-      `Model ${params.model} is a text-only model and does not support image generation.`
-    );
+  if (cap.provider === "gemini") {
+    const routing = resolveGeminiModelRouting(params.model);
+    if (!routing.supportsImageOutput) {
+      errors.push(
+        `Model ${params.model} is a text-only model and does not support image generation.`
+      );
+    }
   }
   if (!cap.supportedAspectRatios.includes(params.aspectRatio)) {
     errors.push(`Aspect ratio ${params.aspectRatio} is not supported by ${cap.id}`);
@@ -1242,10 +1512,22 @@ export function validateVideoJobCapabilities(params: {
     resolution: params.resolution,
     totalDurationSeconds: params.durationSeconds,
     outputCount: params.outputCount,
+    hasTailFrame: params.hasTailFrame,
     effectScenes: params.effectScenes,
     combineEffectsWithModel: params.combineEffectsWithModel,
     maxSubtasksPerJob: maxSubtasksLimit,
   });
+
+  if (cap.provider !== "kling" && params.mode === "effects") {
+    errors.push(
+      `Kling Effect Templates are only supported by Kling AI models (${cap.id} uses Google Gemini / Veo). Switch mode to Image-to-Video, Multi-Ref, or Text-to-Video.`
+    );
+  }
+  if (cap.provider !== "kling" && params.combineEffectsWithModel) {
+    warnings.push(
+      `Kling Effect Template intro hooks are ignored for ${cap.id} (Google Gemini / Veo).`
+    );
+  }
 
   if (params.outputCount < 1 || params.outputCount > params.maxVideoCountLimit) {
     errors.push(`Video count must be between 1 and ${params.maxVideoCountLimit}`);
@@ -1326,6 +1608,18 @@ export function validateVideoJobCapabilities(params: {
     );
   }
   if (
+    cap.apiProtocol === "veo_lro" &&
+    (params.resolution === "1080p" ||
+      params.resolution === "4k" ||
+      params.mode === "omni") &&
+    params.durationSeconds !== plan.plannedDurationPerVariationSeconds
+  ) {
+    warnings.push(
+      `Google Veo 3.1 requires 8-second passes at ${params.resolution} / Multi-Ref; adjusted total duration from ${params.durationSeconds}s to ${plan.plannedDurationPerVariationSeconds}s (${plan.segmentsPerVariation.length} × 8s).`
+    );
+  }
+
+  if (
     params.durationSeconds < cap.minSinglePassDuration ||
     params.durationSeconds > cap.maxTotalDuration
   ) {
@@ -1333,8 +1627,9 @@ export function validateVideoJobCapabilities(params: {
       `Duration ${params.durationSeconds}s is outside supported bounds (${cap.minSinglePassDuration}s–${cap.maxTotalDuration}s) for ${cap.id}`
     );
   } else if (plan.segmentsPerVariation.length > 1) {
+    const providerLabel = cap.provider === "gemini" ? "Gemini/Veo" : "Kling";
     warnings.push(
-      `Planned ${plan.plannedDurationPerVariationSeconds}s as ${plan.segmentsPerVariation.length} separate Kling tasks (${plan.segmentsPerVariation.map((s) => `${s.durationSeconds}s`).join(" + ")}). Note: separate API tasks share references/keyframes, so transitions between acts are cut/keyframe transitions rather than a single continuous camera take.`
+      `Planned ${plan.plannedDurationPerVariationSeconds}s as ${plan.segmentsPerVariation.length} separate ${providerLabel} tasks (${plan.segmentsPerVariation.map((s) => `${s.durationSeconds}s`).join(" + ")}). Note: separate API tasks share references/keyframes, so transitions between acts are cut/keyframe transitions rather than a single continuous camera take.`
     );
   }
 

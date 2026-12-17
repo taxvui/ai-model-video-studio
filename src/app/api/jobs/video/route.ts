@@ -71,14 +71,24 @@ export async function POST(req: Request) {
     return apiError("Video generation rate limit exceeded. Please wait a minute.", 429);
   }
 
-  if (!ctx.env.klingApiKey) {
-    return apiError("KLING_API_KEY is not configured in server ENV.", 503);
-  }
-
   const parsed = await parseJsonBody(req, CreateVideoJobSchema);
   if (!parsed.ok) return parsed.response;
 
   const data = parsed.data;
+  const model = data.model || ctx.env.klingVideoModel;
+  const cap = getVideoModelCapability(model);
+
+  if (cap.provider === "gemini") {
+    if (!ctx.env.geminiApiKey) {
+      return apiError(
+        "GEMINI_API_KEY is not configured in server ENV. Set GEMINI_API_KEY to generate videos with Google Gemini Omni or Veo.",
+        503
+      );
+    }
+  } else if (!ctx.env.klingApiKey) {
+    return apiError("KLING_API_KEY is not configured in server ENV.", 503);
+  }
+
   if (data.mode !== "effects" && data.prompt.trim().length < 3) {
     return apiError("Prompt must be at least 3 characters.", 400);
   }
@@ -92,9 +102,6 @@ export async function POST(req: Request) {
       maxUploadSizeMb: ctx.env.maxUploadSizeMb,
     });
   }
-
-  const model = data.model || ctx.env.klingVideoModel;
-  const cap = getVideoModelCapability(model);
   const safeDuration = clampTotalVideoDuration(
     data.durationSeconds,
     model,

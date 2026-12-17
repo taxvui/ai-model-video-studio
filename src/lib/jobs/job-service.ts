@@ -2,6 +2,7 @@ import {
   clampTotalVideoDuration,
   estimateImageJobCostUsd,
   estimateVideoJobCostUsd,
+  getImageModelCapability,
   getVideoModelCapability,
   validateImageJobCapabilities,
   validateVideoJobCapabilities,
@@ -30,19 +31,29 @@ import {
 } from "@/lib/media/mp4-concat";
 import {
   extractInlineAssetBytes,
+  parseGeminiProviderVideoLocator,
   shouldEmbedInlineServerlessMedia,
 } from "@/lib/media/serverless-inline";
 import type { RuntimeContext } from "@/lib/platform/env";
+import {
+  extractGeminiFileId,
+  GeminiMediaHistoryService,
+} from "@/lib/providers/image/gemini-history";
 import { GeminiImageProvider } from "@/lib/providers/image/gemini-image-provider";
+import { KlingImageProvider } from "@/lib/providers/image/kling-image-provider";
 import type { ImageProvider, ImageReferencePayload } from "@/lib/providers/image/types";
+import {
+  GeminiVideoProvider,
+  isGeminiVideoTaskId,
+} from "@/lib/providers/video/gemini-video-provider";
 import { KlingVideoProvider } from "@/lib/providers/video/kling-video-provider";
 import type {
   OmniReferenceImageInput,
   VideoProvider,
 } from "@/lib/providers/video/types";
-import { bytesToBase64, signPayloadToken } from "@/lib/security/crypto";
+import { base64ToBytes, bytesToBase64, signPayloadToken } from "@/lib/security/crypto";
 import { logEvent } from "@/lib/security/logger";
-import { ssrfSafeFetch } from "@/lib/security/ssrf";
+import { isAllowedGeminiDownloadUrl, ssrfSafeFetch } from "@/lib/security/ssrf";
 import { readStreamToBytes, type StorageProvider } from "@/lib/storage/types";
 
 export interface JobReferenceInput {
@@ -101,8 +112,11 @@ export interface CreateVideoJobInput {
 }
 
 export class JobService {
-  private readonly imageProvider: ImageProvider;
-  private readonly videoProvider: VideoProvider;
+  private readonly geminiImageProvider: ImageProvider;
+  private readonly klingImageProvider: ImageProvider;
+  private readonly klingVideoProvider: VideoProvider;
+  private readonly geminiVideoProvider: VideoProvider;
+  private readonly fetchImpl?: typeof fetch;
 
   constructor(
     private readonly ctx: RuntimeContext,
@@ -110,17 +124,134 @@ export class JobService {
     private readonly storage: StorageProvider,
     deps?: {
       imageProvider?: ImageProvider;
+      klingImageProvider?: ImageProvider;
       videoProvider?: VideoProvider;
+      geminiVideoProvider?: VideoProvider;
+      fetchImpl?: typeof fetch;
     }
   ) {
-    this.imageProvider =
-      deps?.imageProvider ??
-      new GeminiImageProvider(ctx.env.geminiApiKey, ctx.env.geminiApiBaseUrl);
-    this.videoProvider =
-      deps?.videoProvider ??
-      new KlingVideoProvider(ctx.env.klingApiBaseUrl, {
-        apiKey: ctx.env.klingApiKey,
-      });
+    this.fetchImpl = deps?.fetchImpl;
+    this.geminiImageProvider =
+      deps?.imageProvider && deps.imageProvider.name !== "kling"
+        ? deps.imageProvider
+        : new GeminiImageProvider(ctx.env.geminiApiKey, ctx.env.geminiApiBaseUrl);
+    this.klingImageProvider =
+      deps?.klingImageProvider ??
+      (deps?.imageProvider?.name === "kling"
+        ? deps.imageProvider
+        : new KlingImageProvider(
+            ctx.env.klingApiBaseUrl,
+            { apiKey: ctx.env.klingApiKey },
+            deps?.fetchImpl
+          ));
+    this.klingVideoProvider =
+      deps?.videoProvider && deps.videoProvider.name !== "gemini"
+        ? deps.videoProvider
+        : new KlingVideoProvider(
+            ctx.env.klingApiBaseUrl,
+            { apiKey: ctx.env.klingApiKey },
+            deps?.fetchImpl
+          );
+    this.geminiVideoProvider =
+      deps?.geminiVideoProvider ??
+      (deps?.videoProvider?.name === "gemini"
+        ? deps.videoProvider
+        : new GeminiVideoProvider(
+            ctx.env.geminiApiKey,
+            ctx.env.geminiApiBaseUrl,
+            deps?.fetchImpl
+          ));
+  }
+
+  private resolveImageProvider(model: string): ImageProvider {
+    const cap = getImageModelCapability(model);
+    return cap.provider === "kling"
+      ? this.klingImageProvider
+      : this.geminiImageProvider;
+  }
+
+  private resolveVideoProvider(
+    model: string,
+    providerTaskId?: string | null
+  ): VideoProvider {
+    if (isGeminiVideoTaskId(providerTaskId)) {
+      return this.geminiVideoProvider;
+    }
+    const cap = getVideoModelCapability(model);
+    return cap.provider === "gemini"
+      ? this.geminiVideoProvider
+      : this.klingVideoProvider;
+  }
+
+  private async fetchProviderVideoBytes(videoUrl: string): Promise<{
+    bytes: Uint8Array;
+    headerContentType: string | null;
+  }> {
+    const trimmed = videoUrl.trim();
+    if (trimmed.startsWith("data:")) {
+      const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(trimmed);
+      if (!match) {
+        throw new Error("Malformed inline video data URI.");
+      }
+      return {
+        bytes: base64ToBytes(match[2].replace(/\s+/g, "")),
+        headerContentType: match[1].trim().toLowerCase(),
+      };
+    }
+
+    const geminiLocator = parseGeminiProviderVideoLocator(trimmed);
+    if (geminiLocator) {
+      const historySvc = new GeminiMediaHistoryService(
+        this.ctx.env.geminiApiKey,
+        this.ctx.env.geminiApiBaseUrl,
+        this.fetchImpl
+      );
+      const downloaded = await historySvc.downloadMediaBytes(geminiLocator);
+      return {
+        bytes: downloaded.bytes,
+        headerContentType: downloaded.mimeType,
+      };
+    }
+
+    if (isAllowedGeminiDownloadUrl(trimmed, this.ctx.env.geminiApiBaseUrl)) {
+      const fileId = extractGeminiFileId(trimmed);
+      if (fileId) {
+        const historySvc = new GeminiMediaHistoryService(
+          this.ctx.env.geminiApiKey,
+          this.ctx.env.geminiApiBaseUrl,
+          this.fetchImpl
+        );
+        const downloaded = await historySvc.downloadMediaBytes({
+          kind: "file",
+          fileId,
+        });
+        return {
+          bytes: downloaded.bytes,
+          headerContentType: downloaded.mimeType,
+        };
+      }
+    }
+
+    const res = this.fetchImpl
+      ? await this.fetchImpl(trimmed, { method: "GET" })
+      : await ssrfSafeFetch(
+          trimmed,
+          {},
+          {
+            extraAllowedHosts: this.getAllowedExtraHosts(),
+            isDevelopment: this.ctx.env.appEnv === "development",
+            allowHttpInDev: true,
+            maxBytes: 250 * 1024 * 1024,
+            timeoutMs: 120_000,
+          }
+        );
+    if (!res.ok) {
+      throw new Error(`Failed to download provider video (${res.status})`);
+    }
+    return {
+      bytes: new Uint8Array(await res.arrayBuffer()),
+      headerContentType: res.headers.get("content-type"),
+    };
   }
 
   private getAllowedExtraHosts(): string[] {
@@ -324,12 +455,13 @@ export class JobService {
         errorMessage: null,
       }));
 
+    const activeImageProvider = this.resolveImageProvider(input.model);
     const created = await this.db.createJob(
       {
         id: jobId,
         userId: input.userId,
         jobType: input.jobType,
-        provider: this.imageProvider.name,
+        provider: activeImageProvider.name,
         model: input.model,
         idempotencyKey: input.idempotencyKey ?? null,
         structuredPrompt: input.structuredPrompt,
@@ -511,9 +643,10 @@ export class JobService {
 
           let lastErr: Error | null = null;
           let success = false;
+          const activeImageProvider = this.resolveImageProvider(job.model);
           for (let attempt = 0; attempt <= this.ctx.env.jobMaxRetries; attempt += 1) {
             try {
-              const result = await this.imageProvider.generateSingleImage({
+              const result = await activeImageProvider.generateSingleImage({
                 model: job.model,
                 prompt: itemPrompt,
                 references: itemRefs,
@@ -907,12 +1040,13 @@ export class JobService {
         errorMessage: null,
       }));
 
+    const activeVideoProvider = this.resolveVideoProvider(input.model);
     const created = await this.db.createJob(
       {
         id: jobId,
         userId: input.userId,
         jobType: input.mode === "text2video" ? "video_t2v" : "video_i2v",
-        provider: this.videoProvider.name,
+        provider: activeVideoProvider.name,
         model: input.model,
         idempotencyKey: input.idempotencyKey ?? null,
         structuredPrompt: {
@@ -998,16 +1132,22 @@ export class JobService {
 
   private async resolveFrameInputForKling(
     storageKey: string,
-    mimeType: string
+    mimeType: string,
+    forGeminiProvider = false
   ): Promise<string> {
-    // Passing raw Base64 (without data:image/...;base64, prefix) directly to Kling
+    // Passing raw Base64 (for Kling) or data:<mime>;base64,... (for Gemini/Veo)
     // works even when the hosting site is gated behind Netlify Team SSO, Vercel Protection, or localhost.
-    if (mimeType === "image/png" || mimeType === "image/jpeg") {
+    const supportedInlineMimes = forGeminiProvider
+      ? ["image/png", "image/jpeg", "image/webp"]
+      : ["image/png", "image/jpeg"];
+
+    if (supportedInlineMimes.includes(mimeType)) {
       const obj = await this.storage.getObject(storageKey);
       if (obj) {
         const bytes = await readStreamToBytes(obj.body);
         if (bytes.byteLength > 0 && bytes.byteLength <= 10 * 1024 * 1024) {
-          return bytesToBase64(bytes);
+          const b64 = bytesToBase64(bytes);
+          return forGeminiProvider ? `data:${mimeType};base64,${b64}` : b64;
         }
       }
       const fallbackAsset = await this.db.getUserAssetByStorageKey(storageKey);
@@ -1015,7 +1155,9 @@ export class JobService {
         typeof fallbackAsset?.metadata?.inlineBase64 === "string" &&
         fallbackAsset.metadata.inlineBase64.length > 16
       ) {
-        return fallbackAsset.metadata.inlineBase64;
+        return forGeminiProvider
+          ? `data:${mimeType};base64,${fallbackAsset.metadata.inlineBase64}`
+          : fallbackAsset.metadata.inlineBase64;
       }
     }
     return this.storage.getExternalProviderReadUrl(storageKey, 1800);
@@ -1023,23 +1165,35 @@ export class JobService {
 
   private async resolveRefOrAssetForKling(
     userId: string,
-    refOrAssetId: string
+    refOrAssetId: string,
+    forGeminiProvider = false
   ): Promise<string | undefined> {
     if (!refOrAssetId) return undefined;
     if (refOrAssetId.startsWith("atlas:") || refOrAssetId.startsWith("asset:")) {
       const loaded = await this.resolveReferenceBytes(userId, refOrAssetId);
-      if (loaded.mimeType === "image/png" || loaded.mimeType === "image/jpeg") {
-        return bytesToBase64(loaded.bytes);
+      const supportedMimes = forGeminiProvider
+        ? ["image/png", "image/jpeg", "image/webp"]
+        : ["image/png", "image/jpeg"];
+      if (supportedMimes.includes(loaded.mimeType)) {
+        const b64 = bytesToBase64(loaded.bytes);
+        return forGeminiProvider
+          ? `data:${loaded.mimeType};base64,${b64}`
+          : b64;
       }
       return undefined;
     }
 
     const asset = await this.db.getUserAssetById(refOrAssetId, userId);
     if (!asset) return undefined;
-    return this.resolveFrameInputForKling(asset.storageKey, asset.mimeType);
+    return this.resolveFrameInputForKling(
+      asset.storageKey,
+      asset.mimeType,
+      forGeminiProvider
+    );
   }
 
   private async prepareKlingSubmissionContext(job: GenerationJobRecord) {
+    const isGeminiVideo = getVideoModelCapability(job.model).provider === "gemini";
     const fallbackMode: VideoMode =
       (job.options.mode as VideoMode | undefined) ??
       (job.jobType === "video_t2v" ? "text2video" : "image2video");
@@ -1059,7 +1213,8 @@ export class JobService {
       if (firstAsset) {
         firstFrameUrl = await this.resolveFrameInputForKling(
           firstAsset.storageKey,
-          firstAsset.mimeType
+          firstAsset.mimeType,
+          isGeminiVideo
         );
       }
     }
@@ -1068,7 +1223,8 @@ export class JobService {
       for (const midRaw of job.options.middleFrameAssetIds.slice(0, 6)) {
         const resolved = await this.resolveRefOrAssetForKling(
           job.userId,
-          String(midRaw)
+          String(midRaw),
+          isGeminiVideo
         );
         if (resolved) middleFrameUrls.push(resolved);
       }
@@ -1080,7 +1236,8 @@ export class JobService {
       if (lastAsset) {
         lastFrameUrl = await this.resolveFrameInputForKling(
           lastAsset.storageKey,
-          lastAsset.mimeType
+          lastAsset.mimeType,
+          isGeminiVideo
         );
       }
     }
@@ -1091,7 +1248,8 @@ export class JobService {
       if (secAsset) {
         secondImageUrl = await this.resolveFrameInputForKling(
           secAsset.storageKey,
-          secAsset.mimeType
+          secAsset.mimeType,
+          isGeminiVideo
         );
       }
     }
@@ -1105,7 +1263,11 @@ export class JobService {
         const r = rawRefs[i];
         if (!r?.ref) continue;
         try {
-          const urlOrB64 = await this.resolveRefOrAssetForKling(job.userId, r.ref);
+          const urlOrB64 = await this.resolveRefOrAssetForKling(
+            job.userId,
+            r.ref,
+            isGeminiVideo
+          );
           if (urlOrB64) {
             referImageUrls.push({
               url: urlOrB64,
@@ -1121,6 +1283,7 @@ export class JobService {
 
     let callbackUrl: string | undefined;
     if (
+      !isGeminiVideo &&
       this.ctx.env.klingEnableWebhook &&
       this.ctx.env.appUrl.startsWith("https://") &&
       !this.ctx.env.appUrl.includes("localhost")
@@ -1214,8 +1377,9 @@ export class JobService {
         seg.totalSegments === 1 ? ctxMedia.middleFrameUrls : undefined;
       const segLastFrame = isFinalAct ? ctxMedia.lastFrameUrl : undefined;
 
+      const activeVideoProvider = this.resolveVideoProvider(job.model);
       try {
-        const submitted = await this.videoProvider.submitVideoTask({
+        const submitted = await activeVideoProvider.submitVideoTask({
           model: job.model,
           mode: seg.mode,
           prompt: segPrompt,
@@ -1289,11 +1453,16 @@ export class JobService {
         refreshed?.items.filter((i) => i.status === "queued").length ?? 0;
 
       if (newlySubmittedIds.length === 0 && stillQueued === 0) {
+        const isGem = getVideoModelCapability(job.model).provider === "gemini";
         await this.db.updateJob(jobId, {
           status: "failed",
           progressPct: 100,
-          errorCode: "KLING_SUBMIT_FAILED",
-          errorMessage: lastErrorMessage || "Kling rejected video submission.",
+          errorCode: isGem ? "GEMINI_VIDEO_SUBMIT_FAILED" : "KLING_SUBMIT_FAILED",
+          errorMessage:
+            lastErrorMessage ||
+            (isGem
+              ? "Gemini / Veo rejected video submission."
+              : "Kling rejected video submission."),
           completedAt: new Date().toISOString(),
         });
         return;
@@ -1438,9 +1607,13 @@ export class JobService {
       }
 
       const segPlan = this.getPlannedSegmentForItem(activeJob, item);
+      const activeVideoProvider = this.resolveVideoProvider(
+        activeJob.model,
+        item.providerTaskId
+      );
 
       try {
-        const res = await this.videoProvider.queryVideoTask(
+        const res = await activeVideoProvider.queryVideoTask(
           segPlan.mode,
           item.providerTaskId
         );
@@ -1561,15 +1734,20 @@ export class JobService {
     );
 
     if (succeededItems.length === 0) {
+      const isGem = getVideoModelCapability(currentJob.model).provider === "gemini";
       await this.db.updateJob(jobId, {
         status: "failed",
         progressPct: 100,
-        errorCode: timedOut ? "JOB_TIMEOUT" : "KLING_RENDER_FAILED",
+        errorCode: timedOut
+          ? "JOB_TIMEOUT"
+          : isGem
+            ? "GEMINI_VIDEO_RENDER_FAILED"
+            : "KLING_RENDER_FAILED",
         errorMessage:
           currentItems.find((i) => i.errorMessage)?.errorMessage ??
           (timedOut
-            ? "All Kling video tasks timed out."
-            : "All Kling video tasks failed."),
+            ? `All ${isGem ? "Gemini/Veo" : "Kling"} video tasks timed out.`
+            : `All ${isGem ? "Gemini/Veo" : "Kling"} video tasks failed.`),
         options: {
           ...currentJob.options,
           completionState: "failed",
@@ -1731,22 +1909,10 @@ export class JobService {
           if (obj) {
             segmentBuffers.push(await readStreamToBytes(obj.body));
           } else if (segItem.providerResultUrl) {
-            const segResp = await ssrfSafeFetch(
-              segItem.providerResultUrl,
-              {},
-              {
-                extraAllowedHosts: this.getAllowedExtraHosts(),
-                isDevelopment: this.ctx.env.appEnv === "development",
-                allowHttpInDev: true,
-                maxBytes: 150 * 1024 * 1024,
-                timeoutMs: 60_000,
-              }
+            const downloadedSeg = await this.fetchProviderVideoBytes(
+              segItem.providerResultUrl
             );
-            if (!segResp.ok) {
-              allLoaded = false;
-              break;
-            }
-            segmentBuffers.push(new Uint8Array(await segResp.arrayBuffer()));
+            segmentBuffers.push(downloadedSeg.bytes);
           } else {
             allLoaded = false;
             break;
@@ -1884,27 +2050,13 @@ export class JobService {
     });
 
     try {
-      const res = await ssrfSafeFetch(
-        videoUrl,
-        {},
-        {
-          extraAllowedHosts: this.getAllowedExtraHosts(),
-          isDevelopment: this.ctx.env.appEnv === "development",
-          allowHttpInDev: true,
-          maxBytes: 250 * 1024 * 1024,
-          timeoutMs: 120_000,
-        }
-      );
-      if (!res.ok) {
-        throw new Error(`Failed to download Kling video (${res.status})`);
-      }
-      const rawBytes = new Uint8Array(await res.arrayBuffer());
+      const { bytes: rawBytes, headerContentType } =
+        await this.fetchProviderVideoBytes(videoUrl);
       let mimeType = "video/mp4";
       try {
         mimeType = parseVideoMagicBytes(rawBytes).mimeType;
       } catch {
-        const headerCt = res.headers.get("content-type");
-        if (headerCt?.includes("webm")) mimeType = "video/webm";
+        if (headerContentType?.includes("webm")) mimeType = "video/webm";
       }
 
       const segPlan = this.getPlannedSegmentForItem(job, item);
@@ -1931,20 +2083,10 @@ export class JobService {
             ? await readStreamToBytes(p1Obj.body)
             : null;
           if (!p1Bytes && existingPart1.videoUrl) {
-            const p1Resp = await ssrfSafeFetch(
-              existingPart1.videoUrl,
-              {},
-              {
-                extraAllowedHosts: this.getAllowedExtraHosts(),
-                isDevelopment: this.ctx.env.appEnv === "development",
-                allowHttpInDev: true,
-                maxBytes: 150 * 1024 * 1024,
-                timeoutMs: 60_000,
-              }
+            const p1Fetched = await this.fetchProviderVideoBytes(
+              existingPart1.videoUrl
             );
-            if (p1Resp.ok) {
-              p1Bytes = new Uint8Array(await p1Resp.arrayBuffer());
-            }
+            p1Bytes = p1Fetched.bytes;
           }
           if (p1Bytes) {
             const combined = concatCompatibleMp4Segments([p1Bytes, finalBytes]);
@@ -1968,8 +2110,9 @@ export class JobService {
           });
         }
       } else if (
-        // 2. Auto Top-Up Guard: if Kling returned a shorter clip (e.g. 10s when 15s was requested), automatically render & stitch the remaining seconds!
+        // 2. Auto Top-Up Guard (Kling-specific): if Kling returned a shorter clip (e.g. 10s when 15s was requested), automatically render & stitch the remaining seconds!
         !existingPart1 &&
+        getVideoModelCapability(job.model).provider === "kling" &&
         segPlan.segmentKind === "model_generation" &&
         mimeType === "video/mp4" &&
         mp4Info &&
@@ -1996,7 +2139,7 @@ export class JobService {
           const ctxMedia = await this.prepareKlingSubmissionContext(job);
           const contPrompt = `${job.promptText.trim()} [Seamless Continuation Finale (${shortfall}s): continue fluidly with identical character identity, outfit, lighting, and camera momentum to complete the full ${segPlan.durationSeconds}-second commercial sequence.]`;
 
-          const followUp = await this.videoProvider.submitVideoTask({
+          const followUp = await this.klingVideoProvider.submitVideoTask({
             model: job.model,
             mode: segPlan.mode,
             prompt: contPrompt,
@@ -2165,7 +2308,7 @@ export class JobService {
     payload: unknown,
     expectedJobId?: string
   ): Promise<{ handled: boolean; forbidden?: boolean; jobId?: string }> {
-    const parsed = this.videoProvider.parseWebhookPayload(payload);
+    const parsed = this.klingVideoProvider.parseWebhookPayload(payload);
     if (!parsed) return { handled: false };
     const found = await this.db.getJobByProviderTaskId(parsed.taskId);
     if (!found) return { handled: false };

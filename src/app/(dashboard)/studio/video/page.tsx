@@ -49,6 +49,7 @@ import {
 import {
   collectVaultInlineAssets,
   listVaultAssets,
+  saveVaultJobSnapshot,
 } from "@/lib/client/local-history-vault";
 import { readApiJson, uploadStudioAsset } from "@/lib/client/upload-asset";
 
@@ -174,6 +175,37 @@ export default function VideoStudioPage() {
   const pendingIdempotencyKeyRef = useRef<string | null>(null);
 
   const cap = getVideoModelCapability(model);
+  const activeVideoEngine = cap.provider;
+  const engineVideoModels = useMemo(
+    () =>
+      Object.values(VIDEO_MODEL_CAPABILITIES).filter(
+        (m) => m.provider === activeVideoEngine
+      ),
+    [activeVideoEngine]
+  );
+
+  const handleSelectVideoEngine = useCallback(
+    (nextEngine: "kling" | "gemini") => {
+      if (nextEngine === activeVideoEngine) return;
+      if (nextEngine === "gemini") {
+        setModel("gemini-omni-1.2-flash");
+        if (mode === "effects") {
+          setMode("image2video");
+        }
+        setCombineEffectsWithModel(false);
+      } else {
+        setModel("kling-4.0");
+      }
+    },
+    [activeVideoEngine, mode]
+  );
+
+  const activeDurationPresets = useMemo(() => {
+    if (cap.apiProtocol === "veo_lro") {
+      return [4, 6, 8, 16, 24, 32, 48, 56] as const;
+    }
+    return QUICK_VIDEO_DURATION_PRESETS;
+  }, [cap.apiProtocol]);
 
   const loadFrames = useCallback(async () => {
     const [genRes, upRes, cropRes, vaultAssets] = await Promise.all([
@@ -225,7 +257,14 @@ export default function VideoStudioPage() {
   }, [user, loadFrames]);
 
   useEffect(() => {
-    if (mode !== "effects" && !cap.supportedModes.includes(mode)) {
+    if (cap.provider !== "kling") {
+      if (mode === "effects") {
+        setMode(cap.supportedModes[0]);
+      }
+      if (combineEffectsWithModel) {
+        setCombineEffectsWithModel(false);
+      }
+    } else if (mode !== "effects" && !cap.supportedModes.includes(mode)) {
       setMode(cap.supportedModes[0]);
     }
     if (!cap.supportedAspectRatios.includes(aspectRatio)) {
@@ -338,16 +377,22 @@ export default function VideoStudioPage() {
       resolution,
       totalDurationSeconds: durationSeconds,
       outputCount,
+      hasTailFrame: Boolean(lastFrameId),
       effectScenes: selectedEffects,
-      combineEffectsWithModel: mode !== "effects" && combineEffectsWithModel,
+      combineEffectsWithModel:
+        cap.provider === "kling" &&
+        mode !== "effects" &&
+        combineEffectsWithModel,
       maxSubtasksPerJob: MAX_VIDEO_SUBTASKS_PER_JOB,
     });
   }, [
+    cap.provider,
     model,
     mode,
     resolution,
     durationSeconds,
     outputCount,
+    lastFrameId,
     selectedEffects,
     combineEffectsWithModel,
   ]);
@@ -431,12 +476,26 @@ export default function VideoStudioPage() {
     Boolean(firstFrameRatio) &&
     firstFrameRatio !== aspectRatio;
 
-  const pollJob = useCallback(async (jobId: string) => {
-    const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
-    if (!res.ok) return;
-    const data = await res.json();
-    setActiveJob(data);
-  }, []);
+  const pollJob = useCallback(
+    async (jobId: string) => {
+      const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setActiveJob(data);
+      if (user && data?.job) {
+        void saveVaultJobSnapshot(
+          user.id,
+          { job: data.job, items: data.items ?? [] },
+          {
+            jobType: mode === "text2video" ? "video_t2v" : "video_i2v",
+            provider: getVideoModelCapability(data.job.model || model).provider,
+            promptText: prompt,
+          }
+        );
+      }
+    },
+    [mode, model, prompt, user]
+  );
 
   useEffect(() => {
     if (!activeJob) return;
@@ -523,6 +582,7 @@ export default function VideoStudioPage() {
     assetId: string | undefined
   ): Promise<string | undefined> {
     if (!assetId) return undefined;
+    if (cap.provider === "gemini") return assetId;
     const found = availableFrames.find((f) => f.id === assetId);
     if (!found || !found.mimeType || found.mimeType !== "image/webp") {
       return assetId;
@@ -675,7 +735,12 @@ export default function VideoStudioPage() {
         warnings?: string[];
       }>(res, locale);
       if (!parsedRes.ok || !parsedRes.data) {
-        throw new Error(parsedRes.errorMessage || "Kling submission rejected");
+        throw new Error(
+          parsedRes.errorMessage ||
+            (activeVideoEngine === "gemini"
+              ? "Gemini / Veo video submission rejected"
+              : "Kling submission rejected")
+        );
       }
       const data = parsedRes.data;
       pendingIdempotencyKeyRef.current = null;
@@ -684,12 +749,27 @@ export default function VideoStudioPage() {
         items: data.items ?? [],
         mergedVideos: data.mergedVideos ?? [],
       });
+      if (user) {
+        void saveVaultJobSnapshot(
+          user.id,
+          { job: data.job, items: data.items ?? [] },
+          {
+            jobType: mode === "text2video" ? "video_t2v" : "video_i2v",
+            provider: activeVideoEngine,
+            promptText: prompt,
+          }
+        );
+      }
       pushToast({
         kind: "success",
         title:
-          locale === "vi"
-            ? "Đã khởi tạo chuỗi Video Kling"
-            : "Kling video sequence submitted",
+          activeVideoEngine === "gemini"
+            ? locale === "vi"
+              ? "Đã khởi tạo chuỗi Video Google Gemini / Veo"
+              : "Google Gemini / Veo video sequence submitted"
+            : locale === "vi"
+              ? "Đã khởi tạo chuỗi Video Kling"
+              : "Kling video sequence submitted",
         description: `${verifiedPlan.totalSubtasks} task(s) · ${plannedTotalSeconds}s × ${outputCount}`,
       });
     } catch (err) {
@@ -864,19 +944,59 @@ export default function VideoStudioPage() {
           <h1 className="text-2xl font-bold">{t.videoStudio.title}</h1>
           <p className="mt-1 text-sm text-[var(--text-secondary)]">
             {locale === "vi"
-              ? `Tích hợp toàn bộ ${Object.keys(VIDEO_MODEL_CAPABILITIES).length} Model Kling (4.5 Preview 45s, 4.0 30s 4K HDR, Omni đa tham chiếu, 3.0, O1, 2.6) kết hợp ${fxStats.activeCount} Mẫu Hiệu Ứng Kling (${fxStats.schemaVerifiedCount} mẫu chuẩn hóa API) và chuỗi Storyreel dài tới 60 giây.`
-              : `Combines all ${Object.keys(VIDEO_MODEL_CAPABILITIES).length} Kling Video Models (4.5 Preview 45s, 4.0 30s 4K HDR, Omni multi-reference, 3.0, O1, 2.6) with ${fxStats.activeCount} Kling Effect Templates (${fxStats.schemaVerifiedCount} schema-verified) and Storyreel sequences up to 60s.`}
+              ? `Hỗ trợ song song Kling AI (4.5 Preview 45s, 4.0 30s 4K HDR, Omni, ${fxStats.activeCount} Mẫu Hiệu Ứng) VÀ Google Gemini Omni 1.2 Flash / Veo 3.1 (4K, âm thanh gốc, First+Last Frame, đa tham chiếu) với chuỗi Storyreel tới 60 giây.`
+              : `Dual-engine video studio supporting Kling AI (4.5 Preview, 4.0 4K HDR, Omni, ${fxStats.activeCount} Effect Templates) AND Google Gemini Omni 1.2 Flash / Veo 3.1 (4K, native audio, First+Last frame, multi-reference) up to 60s Storyreels.`}
           </p>
         </div>
 
-        {/* Mode & Model Selector */}
+        {/* Engine, Mode & Model Selector */}
         <div className="studio-card space-y-4 p-5">
+          {/* AI Video Engine Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-[var(--text-secondary)]">
+                {locale === "vi" ? "Nền tảng tạo Video AI:" : "AI Video Engine:"}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSelectVideoEngine("kling")}
+                className={`rounded-xl border px-3.5 py-1.5 text-xs font-bold transition ${
+                  activeVideoEngine === "kling"
+                    ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Kling AI (4.5 / 4.0 / Omni / {fxStats.activeCount} Effects)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectVideoEngine("gemini")}
+                className={`rounded-xl border px-3.5 py-1.5 text-xs font-bold transition ${
+                  activeVideoEngine === "gemini"
+                    ? "border-emerald-500 bg-emerald-500/20 text-emerald-200"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                Google Gemini &amp; Veo (Omni 1.2 Flash / Veo 3.1)
+              </button>
+            </div>
+            <span className="rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-secondary)]">
+              {activeVideoEngine === "gemini"
+                ? "ENV: GEMINI_API_KEY"
+                : "ENV: KLING_API_KEY"}
+            </span>
+          </div>
+
           <div className="grid gap-4 lg:grid-cols-2">
             <div>
               <label className="mb-1.5 block text-xs font-semibold">
-                {locale === "vi"
-                  ? "Chế độ & Cơ chế kết hợp Kling"
-                  : "Kling Generation Mode"}
+                {activeVideoEngine === "gemini"
+                  ? locale === "vi"
+                    ? "Chế độ tạo Video Gemini / Veo"
+                    : "Gemini / Veo Generation Mode"
+                  : locale === "vi"
+                    ? "Chế độ & Cơ chế kết hợp Kling"
+                    : "Kling Generation Mode"}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {(
@@ -904,8 +1024,9 @@ export default function VideoStudioPage() {
                   ] as const
                 ).map((item) => {
                   const supported =
-                    item.id === "effects" ||
-                    cap.supportedModes.includes(item.id);
+                    item.id === "effects"
+                      ? activeVideoEngine === "kling"
+                      : cap.supportedModes.includes(item.id);
                   return (
                     <button
                       key={item.id}
@@ -929,16 +1050,20 @@ export default function VideoStudioPage() {
 
             <div>
               <label className="mb-1.5 block text-xs font-semibold">
-                {locale === "vi"
-                  ? "Model Kling AI (Tất cả phiên bản chính thức)"
-                  : "Kling AI Model (All Official Versions)"}
+                {activeVideoEngine === "gemini"
+                  ? locale === "vi"
+                    ? "Model Google Gemini & Veo"
+                    : "Google Gemini & Veo Model"
+                  : locale === "vi"
+                    ? "Model Kling AI (Tất cả phiên bản chính thức)"
+                    : "Kling AI Model (All Official Versions)"}
               </label>
               <select
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 className="studio-input w-full px-3 py-2 text-xs"
               >
-                {Object.values(VIDEO_MODEL_CAPABILITIES).map((m) => (
+                {engineVideoModels.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.displayName}
                   </option>
@@ -950,7 +1075,7 @@ export default function VideoStudioPage() {
             </div>
           </div>
 
-          {mode !== "effects" && (
+          {activeVideoEngine === "kling" && mode !== "effects" && (
             <label className="flex flex-wrap items-center gap-2 rounded-xl border border-fuchsia-500/30 bg-fuchsia-500/10 px-3.5 py-2.5 text-xs font-semibold text-fuchsia-200">
               <input
                 type="checkbox"
@@ -968,7 +1093,7 @@ export default function VideoStudioPage() {
         </div>
 
         {/* Official Kling Effect Templates Browser (shown in Effects mode or Hybrid Combo mode) */}
-        {(mode === "effects" || combineEffectsWithModel) && (
+        {activeVideoEngine === "kling" && (mode === "effects" || combineEffectsWithModel) && (
           <div className="studio-card space-y-4 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1482,7 +1607,7 @@ export default function VideoStudioPage() {
                   : `Video Duration: ${plannedTotalSeconds}s (Up to 60s)`}
               </label>
               <div className="flex flex-wrap gap-1.5">
-                {QUICK_VIDEO_DURATION_PRESETS.map((d) => (
+                {activeDurationPresets.map((d) => (
                   <button
                     key={d}
                     type="button"
@@ -1559,8 +1684,8 @@ export default function VideoStudioPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-indigo-200">
               <span>
                 {locale === "vi"
-                  ? `Kế hoạch render Kling đã xác thực (${plannedSegments.length} phân cảnh × ${outputCount} biến thể = ${verifiedPlan.totalSubtasks} task API · ${plannedTotalSeconds}s/video):`
-                  : `Verified Kling Plan (${plannedSegments.length} segment(s) × ${outputCount} variation(s) = ${verifiedPlan.totalSubtasks} API tasks · ${plannedTotalSeconds}s/video):`}
+                  ? `Kế hoạch render ${activeVideoEngine === "gemini" ? "Gemini / Veo" : "Kling"} đã xác thực (${plannedSegments.length} phân cảnh × ${outputCount} biến thể = ${verifiedPlan.totalSubtasks} task API · ${plannedTotalSeconds}s/video):`
+                  : `Verified ${activeVideoEngine === "gemini" ? "Gemini / Veo" : "Kling"} Plan (${plannedSegments.length} segment(s) × ${outputCount} variation(s) = ${verifiedPlan.totalSubtasks} API tasks · ${plannedTotalSeconds}s/video):`}
               </span>
               {verifiedPlan.repeatsEffects && (
                 <span className="rounded bg-fuchsia-500/25 px-2 py-0.5 text-[10px] text-fuchsia-200">
@@ -1756,14 +1881,23 @@ export default function VideoStudioPage() {
                 ? setShowConfirm(true)
                 : void submitVideoJob()
             }
-            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:bg-indigo-500 disabled:opacity-50"
+            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold text-white shadow disabled:opacity-50 ${
+              activeVideoEngine === "gemini"
+                ? "bg-emerald-600 hover:bg-emerald-500"
+                : "bg-indigo-600 hover:bg-indigo-500"
+            }`}
           >
             {submitting ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <Film className="h-4 w-4" />
             )}
-            {t.videoStudio.generateBtn} ({plannedTotalSeconds}s · {verifiedPlan.totalSubtasks} task)
+            {activeVideoEngine === "gemini"
+              ? locale === "vi"
+                ? "Khởi tạo tác vụ Gemini / Veo Video"
+                : "Submit Gemini / Veo Video Job"
+              : t.videoStudio.generateBtn}{" "}
+            ({plannedTotalSeconds}s · {verifiedPlan.totalSubtasks} task)
           </button>
         </div>
       </div>

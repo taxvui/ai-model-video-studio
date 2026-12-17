@@ -27,8 +27,8 @@ Tất cả các endpoint dưới đây yêu cầu session cookie `studio_session
 - `GET / POST /api/collections` & `GET / POST /api/collections/[id]`
 
 ## Async Jobs, Gemini & Kling Cloud History & Webhooks
-- `POST /api/jobs/image` — Khởi tạo tác vụ Gemini (`image` hoặc `image_series`), kiểm tra ownership `asset:*`, trả `202 Accepted`.
-- `POST /api/jobs/video` — Khởi tạo tác vụ Kling (`image2video`, `omni`, `effects`, `text2video`) theo kế hoạch xác thực `buildVerifiedVideoRenderPlan` (`<= 16` sub-tasks/job), trả `202 Accepted`.
+- `POST /api/jobs/image` — Khởi tạo tác vụ tạo ảnh đa nền tảng **Google Gemini** (`gemini-3-pro-image`, `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-3.1-flash-lite-image`) hoặc **Kling AI Image** (`kling-image-4.0`, `kling-v3-omni-image`, `kling-v2-1`, `kling-v1-5`), kiểm tra ownership `asset:*`, trả `202 Accepted` (hoặc `200 OK` đồng bộ trên zero-DB serverless).
+- `POST /api/jobs/video` — Khởi tạo tác vụ tạo video đa nền tảng **Kling AI** (`kling-4.5-preview`, `kling-4.0`, `kling-3.0-omni`, 228 Effect Templates...) hoặc **Google Gemini & Veo** (`gemini-omni-1.2-flash` qua background Interactions v1beta, `veo-3.1-generate-001` & `veo-3.1-fast-generate-001` qua `:predictLongRunning`) theo kế hoạch xác thực `buildVerifiedVideoRenderPlan` (`<= 16` sub-tasks/job), trả `202 Accepted`.
 - `GET /api/jobs` — Danh sách lịch sử có lọc (`jobType`, `model`, `status`, `dateFrom`) & phân trang.
 - `GET / DELETE /api/jobs/[id]` — Trạng thái chi tiết (bao gồm `errorCode: "PARTIAL_RESULT"`, `options.completionState`, `mergedVideos`) & kích hoạt poll Kling nếu đến hạn.
 - `POST /api/jobs/[id]/cancel` — Hủy job đang chạy.

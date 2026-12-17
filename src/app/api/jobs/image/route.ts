@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
+import { getImageModelCapability } from "@/lib/capabilities/matrix";
 import { JobService } from "@/lib/jobs/job-service";
 import { parseAtlasReference } from "@/lib/media/atlas-urls";
 import {
@@ -110,18 +111,26 @@ export async function POST(req: Request) {
     return apiError("Image generation rate limit exceeded. Please wait a minute.", 429);
   }
 
-  if (!ctx.env.geminiApiKey) {
-    return apiError(
-      "GEMINI_API_KEY is not configured in server ENV. Cannot submit real Gemini image generation.",
-      503
-    );
-  }
-
   const parsed = await parseJsonBody(req, CreateImageJobSchema);
   if (!parsed.ok) return parsed.response;
 
   const data = parsed.data;
   const model = data.model || ctx.env.geminiImageModel;
+  const imgCap = getImageModelCapability(model);
+
+  if (imgCap.provider === "kling") {
+    if (!ctx.env.klingApiKey) {
+      return apiError(
+        "KLING_API_KEY is not configured in server ENV. Set KLING_API_KEY to generate images with Kling AI models.",
+        503
+      );
+    }
+  } else if (!ctx.env.geminiApiKey) {
+    return apiError(
+      "GEMINI_API_KEY is not configured in server ENV. Cannot submit real Gemini image generation.",
+      503
+    );
+  }
 
   if (data.inlineAssets) {
     await rehydrateInlineAssetsIfMissing({

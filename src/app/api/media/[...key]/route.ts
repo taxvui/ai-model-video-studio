@@ -4,8 +4,16 @@ import type { PlannedVideoSegment } from "@/lib/capabilities/matrix";
 import { getDatabaseProvider } from "@/lib/db";
 import type { DatabaseProvider, UserAssetRecord } from "@/lib/db/types";
 import { concatCompatibleMp4Segments } from "@/lib/media/mp4-concat";
-import { extractInlineAssetBytes } from "@/lib/media/serverless-inline";
+import {
+  extractInlineAssetBytes,
+  parseGeminiProviderVideoLocator,
+} from "@/lib/media/serverless-inline";
 import { getRuntimeContext, type RuntimeContext } from "@/lib/platform/env";
+import { GeminiMediaHistoryService } from "@/lib/providers/image/gemini-history";
+import {
+  GeminiVideoProvider,
+  isGeminiVideoTaskId,
+} from "@/lib/providers/video/gemini-video-provider";
 import { KlingVideoProvider } from "@/lib/providers/video/kling-video-provider";
 import { authenticateRequest } from "@/lib/security/auth";
 import { verifyPayloadToken } from "@/lib/security/crypto";
@@ -110,6 +118,40 @@ function normalizeOutboundProxyRange(
   return `bytes=${start}-${clampedEnd}`;
 }
 
+async function fetchSingleVideoSegmentFallbackBytes(
+  ctx: RuntimeContext,
+  providerResultUrl: string
+): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+  const geminiLoc = parseGeminiProviderVideoLocator(providerResultUrl);
+  if (geminiLoc && ctx.env.geminiApiKey) {
+    const svc = new GeminiMediaHistoryService(
+      ctx.env.geminiApiKey,
+      ctx.env.geminiApiBaseUrl
+    );
+    const downloaded = await svc.downloadMediaBytes(geminiLoc);
+    return {
+      bytes: downloaded.bytes,
+      contentType: normalizeMediaMimeType(downloaded.mimeType, "1.mp4"),
+    };
+  }
+  if (isAllowedKlingCdnUrl(providerResultUrl)) {
+    const resp = await ssrfSafeFetch(
+      providerResultUrl,
+      { method: "GET", referrerPolicy: "no-referrer" },
+      { maxBytes: 120 * 1024 * 1024, timeoutMs: 45_000 }
+    );
+    if (!resp.ok) return null;
+    return {
+      bytes: new Uint8Array(await resp.arrayBuffer()),
+      contentType: normalizeMediaMimeType(
+        resp.headers.get("content-type"),
+        "1.mp4"
+      ),
+    };
+  }
+  return null;
+}
+
 async function resolveUpstreamVideoFallback(params: {
   ctx: RuntimeContext;
   db: DatabaseProvider;
@@ -125,8 +167,20 @@ async function resolveUpstreamVideoFallback(params: {
   const meta = fallbackAsset?.metadata ?? {};
 
   for (const candidate of [meta.providerResultUrl, meta.klingOutputUrl]) {
-    if (typeof candidate === "string" && isAllowedKlingCdnUrl(candidate)) {
-      return { kind: "remote_url", url: candidate };
+    if (typeof candidate === "string") {
+      if (isAllowedKlingCdnUrl(candidate)) {
+        return { kind: "remote_url", url: candidate };
+      }
+      if (parseGeminiProviderVideoLocator(candidate)) {
+        const fetched = await fetchSingleVideoSegmentFallbackBytes(ctx, candidate);
+        if (fetched) {
+          return {
+            kind: "merged_bytes",
+            bytes: fetched.bytes,
+            contentType: fetched.contentType,
+          };
+        }
+      }
     }
   }
 
@@ -161,16 +215,13 @@ async function resolveUpstreamVideoFallback(params: {
     if (segItems.length >= 2) {
       const buffers: Uint8Array[] = [];
       for (const seg of segItems) {
-        if (!seg.providerResultUrl || !isAllowedKlingCdnUrl(seg.providerResultUrl)) {
-          return null;
-        }
-        const resp = await ssrfSafeFetch(
-          seg.providerResultUrl,
-          { method: "GET", referrerPolicy: "no-referrer" },
-          { maxBytes: 120 * 1024 * 1024, timeoutMs: 45_000 }
+        if (!seg.providerResultUrl) return null;
+        const fetched = await fetchSingleVideoSegmentFallbackBytes(
+          ctx,
+          seg.providerResultUrl
         );
-        if (!resp.ok) return null;
-        buffers.push(new Uint8Array(await resp.arrayBuffer()));
+        if (!fetched) return null;
+        buffers.push(fetched.bytes);
       }
       const merged = concatCompatibleMp4Segments(buffers);
       if (merged) {
@@ -201,14 +252,59 @@ async function resolveUpstreamVideoFallback(params: {
 
   if (!matchedItem) return null;
 
-  if (
-    matchedItem.providerResultUrl &&
-    isAllowedKlingCdnUrl(matchedItem.providerResultUrl)
-  ) {
-    return { kind: "remote_url", url: matchedItem.providerResultUrl };
+  if (matchedItem.providerResultUrl) {
+    if (isAllowedKlingCdnUrl(matchedItem.providerResultUrl)) {
+      return { kind: "remote_url", url: matchedItem.providerResultUrl };
+    }
+    if (parseGeminiProviderVideoLocator(matchedItem.providerResultUrl)) {
+      const fetched = await fetchSingleVideoSegmentFallbackBytes(
+        ctx,
+        matchedItem.providerResultUrl
+      );
+      if (fetched) {
+        return {
+          kind: "merged_bytes",
+          bytes: fetched.bytes,
+          contentType: fetched.contentType,
+        };
+      }
+    }
   }
 
-  if (matchedItem.providerTaskId && ctx.env.klingApiKey) {
+  if (
+    matchedItem.providerTaskId &&
+    isGeminiVideoTaskId(matchedItem.providerTaskId) &&
+    ctx.env.geminiApiKey
+  ) {
+    try {
+      const gemProvider = new GeminiVideoProvider(
+        ctx.env.geminiApiKey,
+        ctx.env.geminiApiBaseUrl
+      );
+      const queried = await gemProvider.queryVideoTask(
+        "image2video",
+        matchedItem.providerTaskId
+      );
+      if (queried.videoUrl) {
+        await db
+          .updateJobItem(matchedItem.id, { providerResultUrl: queried.videoUrl })
+          .catch(() => undefined);
+        const fetched = await fetchSingleVideoSegmentFallbackBytes(
+          ctx,
+          queried.videoUrl
+        );
+        if (fetched) {
+          return {
+            kind: "merged_bytes",
+            bytes: fetched.bytes,
+            contentType: fetched.contentType,
+          };
+        }
+      }
+    } catch {
+      // ignore provider lookup failure
+    }
+  } else if (matchedItem.providerTaskId && ctx.env.klingApiKey) {
     try {
       const provider = new KlingVideoProvider(ctx.env.klingApiBaseUrl, {
         apiKey: ctx.env.klingApiKey,

@@ -10,7 +10,76 @@ import {
   type RuntimeContext,
 } from "@/lib/platform/env";
 import { base64ToBytes, bytesToBase64, sha256Hex } from "@/lib/security/crypto";
+import { isAllowedKlingCdnUrl } from "@/lib/security/ssrf";
 import type { StorageProvider } from "@/lib/storage/types";
+
+export type ParsedGeminiVideoLocator =
+  | { kind: "file"; fileId: string }
+  | { kind: "interaction"; interactionId: string; outputIndex: number };
+
+export function parseGeminiProviderVideoLocator(
+  rawUrl: string | null | undefined
+): ParsedGeminiVideoLocator | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith("gemini://file/")) {
+    const fileId = trimmed.slice("gemini://file/".length).trim();
+    if (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(fileId)) {
+      return { kind: "file", fileId };
+    }
+    return null;
+  }
+  if (trimmed.startsWith("gemini://interaction/")) {
+    const rest = trimmed.slice("gemini://interaction/".length).trim();
+    const lastColon = rest.lastIndexOf(":");
+    const interactionId =
+      lastColon > 0 ? rest.slice(0, lastColon) : rest;
+    const rawIdx =
+      lastColon > 0 ? Number.parseInt(rest.slice(lastColon + 1), 10) : 0;
+    const outputIndex =
+      Number.isFinite(rawIdx) && rawIdx >= 0 && rawIdx <= 50 ? rawIdx : 0;
+    if (/^[a-zA-Z0-9][a-zA-Z0-9._:-]{1,200}$/.test(interactionId)) {
+      return { kind: "interaction", interactionId, outputIndex };
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Resolves a provider video result locator (Kling CDN URL, `gemini://file/<id>`,
+ * `gemini://interaction/<id>:<idx>`, or inline `data:video/...`) into an authenticated
+ * same-origin browser streaming URL so video playback works across isolated serverless Lambdas.
+ */
+export function resolveProviderVideoProxyUrl(
+  rawUrl: string | null | undefined
+): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("data:video/")) {
+    return trimmed;
+  }
+
+  const geminiLoc = parseGeminiProviderVideoLocator(trimmed);
+  if (geminiLoc?.kind === "file") {
+    return `/api/gemini/media-proxy?source=file&fileId=${encodeURIComponent(
+      geminiLoc.fileId
+    )}`;
+  }
+  if (geminiLoc?.kind === "interaction") {
+    return `/api/gemini/media-proxy?source=interaction&interactionId=${encodeURIComponent(
+      geminiLoc.interactionId
+    )}&index=${geminiLoc.outputIndex}`;
+  }
+
+  if (isAllowedKlingCdnUrl(trimmed)) {
+    return `/api/kling/media-proxy?url=${encodeURIComponent(trimmed)}`;
+  }
+
+  return null;
+}
 
 /**
  * Maximum image binary size (6 MB) embedded as base64 fallback inside

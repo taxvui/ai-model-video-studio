@@ -63,6 +63,13 @@ test.describe("AI Model & Video Studio — Critical Production E2E Flows", () =>
     await signInAsAdmin(page);
     await page.goto("/studio/image");
 
+    // Verify AI Image Engine Switcher: Kling AI Image <-> Google Gemini
+    await page.getByRole("button", { name: /Kling AI Image/i }).click();
+    await expect(
+      page.getByRole("button", { name: /Tạo ảnh với Kling AI|Generate with Kling AI/i })
+    ).toBeVisible();
+    await page.getByRole("button", { name: /Google Gemini/i }).click();
+
     // Verify default model is gemini-3-pro-image and 8K is disabled for it on Step 6
     await page.getByRole("button", { name: /6\.|Thông số|Parameters/i }).first().click();
 
@@ -189,6 +196,15 @@ test.describe("AI Model & Video Studio — Critical Production E2E Flows", () =>
 
     await signInAsAdmin(page);
     await page.goto("/studio/video");
+
+    // Verify AI Video Engine Switcher: Google Gemini & Veo <-> Kling AI
+    await page.getByRole("button", { name: /Google Gemini & Veo/i }).click();
+    await expect(
+      page.getByRole("button", {
+        name: /Khởi tạo tác vụ Gemini \/ Veo Video|Submit Gemini \/ Veo Video Job/i,
+      })
+    ).toBeVisible();
+    await page.getByRole("button", { name: /Kling AI \(4\.5/i }).click();
 
     // Switch to Kling Effect Templates mode
     await page.getByRole("button", { name: /Mẫu Hiệu Ứng Kling|Kling Effect Templates/i }).click();

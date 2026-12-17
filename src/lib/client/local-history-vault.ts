@@ -287,7 +287,7 @@ export async function saveVaultJobSnapshot(
       promptText?: string;
       aspectRatio: string;
       requestedResolution: string;
-      actualResolution: string | null;
+      actualResolution?: string | null;
       outputCount?: number;
       status: string;
       estimatedCostUsd?: number | null;

@@ -4,10 +4,10 @@ import { JobService } from "@/lib/jobs/job-service";
 import {
   extractInlineAssetDataUrl,
   isZeroDbEphemeralServerless,
+  resolveProviderVideoProxyUrl,
   toRelativeBrowserMediaUrl,
 } from "@/lib/media/serverless-inline";
 import { isEphemeralServerlessEnvironment } from "@/lib/platform/env";
-import { isAllowedKlingCdnUrl } from "@/lib/security/ssrf";
 
 export const maxDuration = 60;
 
@@ -57,15 +57,12 @@ export async function GET(
   const items = await Promise.all(
     latest.items.map(async (item) => {
       let signedUrl: string | null = null;
-      const canProxyKlingVideo =
-        ephemeralLocalStorage &&
-        Boolean(item.providerResultUrl) &&
-        isAllowedKlingCdnUrl(item.providerResultUrl!);
+      const proxyVideoUrl = resolveProviderVideoProxyUrl(
+        item.providerResultUrl
+      );
 
-      if (canProxyKlingVideo) {
-        signedUrl = `/api/kling/media-proxy?url=${encodeURIComponent(
-          item.providerResultUrl!
-        )}`;
+      if (ephemeralLocalStorage && proxyVideoUrl) {
+        signedUrl = proxyVideoUrl;
       } else if (item.outputAssetId) {
         const asset = await db.getUserAssetById(item.outputAssetId, user.id);
         if (asset) {
@@ -79,14 +76,8 @@ export async function GET(
           }
         }
       }
-      if (
-        !signedUrl &&
-        item.providerResultUrl &&
-        isAllowedKlingCdnUrl(item.providerResultUrl)
-      ) {
-        signedUrl = `/api/kling/media-proxy?url=${encodeURIComponent(
-          item.providerResultUrl
-        )}`;
+      if (!signedUrl && proxyVideoUrl) {
+        signedUrl = proxyVideoUrl;
       }
       return { ...item, signedUrl };
     })

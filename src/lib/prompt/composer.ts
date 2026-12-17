@@ -444,10 +444,17 @@ export function composeStructuredImagePrompt(
     });
   };
 
-  for (const poseRef of structuredJson.pose.referenceImages) {
-    pushRef("pose", poseRef);
+  if (cap.maxReferenceImages === 1 && structuredJson.character.referenceImage) {
+    pushRef("primary_face", structuredJson.character.referenceImage);
+    for (const poseRef of structuredJson.pose.referenceImages) {
+      pushRef("pose", poseRef);
+    }
+  } else {
+    for (const poseRef of structuredJson.pose.referenceImages) {
+      pushRef("pose", poseRef);
+    }
+    pushRef("primary_face", structuredJson.character.referenceImage);
   }
-  pushRef("primary_face", structuredJson.character.referenceImage);
 
   // CRITICAL ANTI-CONTAMINATION GUARD:
   // Atlas "model" items (Portrait Atlas `sec=styling`) depict DIFFERENT people wearing DIFFERENT outfits.

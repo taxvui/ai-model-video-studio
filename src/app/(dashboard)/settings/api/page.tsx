@@ -91,15 +91,15 @@ export default function ApiSettingsPage() {
     ? [
         {
           key: "gemini" as const,
-          title: "Google Gemini API",
+          title: "Google Gemini & Veo API (Image · Video · Text)",
           configured: d.gemini.configured,
-          meta: `${d.gemini.baseUrl} · Image: ${d.gemini.imageModel} · Text: ${d.gemini.textModel}`,
+          meta: `${d.gemini.baseUrl} · Image: ${d.gemini.imageModel} · Video: gemini-omni-1.2-flash / veo-3.1 · Text: ${d.gemini.textModel}`,
         },
         {
           key: "kling" as const,
-          title: "Kling AI Video API",
+          title: "Kling AI API (Video & Image)",
           configured: d.kling.configured,
-          meta: `${d.kling.baseUrl} · Model: ${d.kling.videoModel} (${d.kling.authMode})`,
+          meta: `${d.kling.baseUrl} · Video: ${d.kling.videoModel} · Image: ${d.kling.imageModel} (${d.kling.authMode})`,
         },
         {
           key: "database" as const,
