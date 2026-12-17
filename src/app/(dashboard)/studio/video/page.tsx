@@ -189,6 +189,8 @@ export default function VideoStudioPage() {
       if (nextEngine === activeVideoEngine) return;
       if (nextEngine === "gemini") {
         setModel("gemini-omni-1.2-flash");
+        // Default to native 720p on Gemini Omni 1.2 Flash for fastest render within 60s serverless timeouts
+        setResolution("720p");
         if (mode === "effects") {
           setMode("image2video");
         }

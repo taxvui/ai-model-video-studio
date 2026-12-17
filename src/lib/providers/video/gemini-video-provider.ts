@@ -4,7 +4,10 @@ import {
   type VideoMode,
   type VideoResolution,
 } from "@/lib/capabilities/matrix";
-import { normalizeGeminiApiBaseUrl } from "@/lib/platform/env";
+import {
+  isEphemeralServerlessEnvironment,
+  normalizeGeminiApiBaseUrl,
+} from "@/lib/platform/env";
 import {
   extractGeminiFileId,
   isValidGeminiInteractionId,
@@ -13,6 +16,7 @@ import { normalizeGeminiProviderError } from "@/lib/providers/image/gemini-image
 import type { ProviderHealthResult } from "@/lib/providers/image/types";
 import { describeKlingCameraMovement } from "@/lib/providers/video/kling-video-provider";
 import { bytesToBase64 } from "@/lib/security/crypto";
+import { logEvent } from "@/lib/security/logger";
 import { isAllowedGeminiDownloadUrl, ssrfSafeFetch } from "@/lib/security/ssrf";
 import type {
   NormalizedProviderVideoStatus,
@@ -23,12 +27,16 @@ import type {
 } from "./types";
 
 export const GEMINI_INTERACTION_TASK_PREFIX = "gem_int:";
+export const GEMINI_FILE_TASK_PREFIX = "gem_file:";
+export const GEMINI_READY_INTERACTION_TASK_PREFIX = "gem_ready_int:";
 export const GEMINI_VEO_OPERATION_TASK_PREFIX = "veo_op:";
 
 export function isGeminiVideoTaskId(taskId: string | null | undefined): boolean {
   if (!taskId) return false;
   return (
     taskId.startsWith(GEMINI_INTERACTION_TASK_PREFIX) ||
+    taskId.startsWith(GEMINI_FILE_TASK_PREFIX) ||
+    taskId.startsWith(GEMINI_READY_INTERACTION_TASK_PREFIX) ||
     taskId.startsWith(GEMINI_VEO_OPERATION_TASK_PREFIX)
   );
 }
@@ -36,6 +44,12 @@ export function isGeminiVideoTaskId(taskId: string | null | undefined): boolean 
 interface ParsedInlineImage {
   mimeType: string;
   base64Data: string;
+}
+
+interface RawGeminiErrorEntry {
+  code?: string | number;
+  message?: string;
+  status?: string;
 }
 
 interface RawGeminiInteractionVideoPart {
@@ -47,10 +61,13 @@ interface RawGeminiInteractionVideoPart {
   mimeType?: string;
 }
 
-interface RawGeminiInteractionPollResponse {
+interface RawGeminiInteractionResponse {
   id?: string;
   status?: string;
-  error?: { code?: string | number; message?: string };
+  /** Official Interactions OpenAPI v1beta diagnostic fault array */
+  errors?: RawGeminiErrorEntry[];
+  /** Legacy/fallback singular error object */
+  error?: RawGeminiErrorEntry;
   output_text?: string | null;
   output_video?: RawGeminiInteractionVideoPart | null;
   outputs?: RawGeminiInteractionVideoPart[];
@@ -103,6 +120,48 @@ interface RawVeoOperationResponse {
 
 const SAFE_VEO_OPERATION_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9/_.-]{2,240}$/;
 
+export function formatGeminiInteractionDiagnosticError(
+  data: Pick<RawGeminiInteractionResponse, "errors" | "error"> | null | undefined
+): string | undefined {
+  if (!data) return undefined;
+  const parts: string[] = [];
+
+  if (Array.isArray(data.errors)) {
+    for (const entry of data.errors) {
+      if (!entry) continue;
+      const msg = entry.message?.trim();
+      const code =
+        entry.code !== undefined && entry.code !== null
+          ? String(entry.code).trim()
+          : "";
+      if (msg && code) {
+        parts.push(`[${code}] ${msg}`);
+      } else if (msg) {
+        parts.push(msg);
+      } else if (code) {
+        parts.push(`[${code}]`);
+      }
+    }
+  }
+
+  if (parts.length === 0 && data.error) {
+    const msg = data.error.message?.trim();
+    const code =
+      data.error.code !== undefined && data.error.code !== null
+        ? String(data.error.code).trim()
+        : "";
+    if (msg && code) {
+      parts.push(`[${code}] ${msg}`);
+    } else if (msg) {
+      parts.push(msg);
+    } else if (code) {
+      parts.push(`[${code}]`);
+    }
+  }
+
+  return parts.length > 0 ? parts.join("; ") : undefined;
+}
+
 function normalizeGeminiVideoAspectRatio(
   requested: VideoAspectRatio
 ): "9:16" | "16:9" {
@@ -134,7 +193,7 @@ function buildGeminiVideoPrompt(
     parts.push(req.prompt.trim());
   }
   parts.push(
-    "Maintain tall adult fashion-model body proportions (175 cm, 7.5–8 heads tall, slender proportional legs, natural head-to-shoulder scale) and realistic commercial cinematography without vertical squashing."
+    "In a single continuous shot, maintain tall adult fashion-model body proportions (175 cm, 7.5–8 heads tall, slender proportional legs, natural head-to-shoulder scale) and realistic commercial cinematography without vertical squashing."
   );
   if (
     cameraCue &&
@@ -143,12 +202,10 @@ function buildGeminiVideoPrompt(
     parts.push(cameraCue);
   }
   if (req.nativeAudio === false) {
-    parts.push(
-      "Silent video: no spoken dialogue, no background music, and no extra sound effects."
-    );
+    parts.push("No dialogue. No background music. No extra sound effects.");
   }
   if (req.negativePrompt?.trim()) {
-    parts.push(`Avoid: ${req.negativePrompt.trim()}.`);
+    parts.push(`Do not include: ${req.negativePrompt.trim()}.`);
   }
 
   return parts.filter(Boolean).join(" ").slice(0, 10_000);
@@ -158,17 +215,28 @@ export class GeminiVideoProvider implements VideoProvider {
   readonly name = "gemini";
   private readonly baseUrl: string;
   private readonly apiKey?: string;
-  private readonly requestTimeoutMs: number;
+  private readonly pollTimeoutMs: number;
+  private readonly createTimeoutMs: number;
 
   constructor(
     apiKey?: string,
     baseUrl?: string,
     private readonly fetchImpl: typeof fetch = fetch,
-    options?: { requestTimeoutMs?: number }
+    options?: {
+      requestTimeoutMs?: number;
+      createTimeoutMs?: number;
+    }
   ) {
     this.apiKey = apiKey?.trim() || undefined;
     this.baseUrl = normalizeGeminiApiBaseUrl(baseUrl);
-    this.requestTimeoutMs = options?.requestTimeoutMs ?? 45_000;
+    this.pollTimeoutMs = options?.requestTimeoutMs ?? 35_000;
+    // Vercel Hobby serverless functions cap execution at 60s (`maxDuration = 60`),
+    // so abort cleanly at 55s on ephemeral serverless to surface a clear timeout log,
+    // while allowing 300s (5 minutes) on persistent Node/VPS/Docker servers.
+    this.createTimeoutMs =
+      options?.createTimeoutMs ??
+      options?.requestTimeoutMs ??
+      (isEphemeralServerlessEnvironment() ? 55_000 : 300_000);
   }
 
   private assertConfigured(): string {
@@ -225,11 +293,13 @@ export class GeminiVideoProvider implements VideoProvider {
     method: "GET" | "POST",
     pathWithQuery: string,
     modelForError: string,
-    body?: Record<string, unknown>
+    body?: Record<string, unknown>,
+    customTimeoutMs?: number
   ): Promise<{ httpStatus: number; data: T | null; rawText: string }> {
     const key = this.assertConfigured();
+    const timeoutMs = customTimeoutMs ?? this.pollTimeoutMs;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const res = await this.fetchImpl(`${this.baseUrl}${pathWithQuery}`, {
@@ -262,7 +332,7 @@ export class GeminiVideoProvider implements VideoProvider {
         err,
         modelForError,
         "interactions",
-        this.requestTimeoutMs,
+        timeoutMs,
         key
       );
     } finally {
@@ -274,23 +344,35 @@ export class GeminiVideoProvider implements VideoProvider {
     httpStatus: number,
     rawText: string,
     model: string,
-    isVeoLro: boolean
+    isVeoLro: boolean,
+    timeoutMs?: number
   ): never {
     let parsedMsg = rawText.slice(0, 500);
     try {
       const parsed = JSON.parse(rawText) as {
         error?: { message?: string; status?: string };
+        errors?: RawGeminiErrorEntry[];
       };
-      if (parsed?.error?.message) {
+      const diag = formatGeminiInteractionDiagnosticError(parsed);
+      if (diag) {
+        parsedMsg = diag;
+      } else if (parsed?.error?.message) {
         parsedMsg = parsed.error.message;
       }
     } catch {
       // keep raw text snippet
     }
 
+    logEvent("error", "gemini_video.http_error", {
+      model,
+      isVeoLro,
+      httpStatus,
+      message: parsedMsg.slice(0, 300),
+    });
+
     if (isVeoLro && httpStatus === 404) {
       throw new Error(
-        `Google Veo model '${model}' is not available on this GEMINI_API_KEY endpoint (HTTP 404: ${parsedMsg}). Switch to 'Gemini Omni 1.2 Flash' (gemini-omni-1.2-flash), Google's active Gemini API video generation model.`
+        `Google Veo model '${model}' is not available on standard Google AI Studio GEMINI_API_KEY endpoints (HTTP 404: Veo Preview in Gemini API was shut down in favor of Gemini Omni 1.2 Flash). Please select 'Gemini Omni 1.2 Flash' (gemini-omni-1.2-flash).`
       );
     }
 
@@ -300,14 +382,21 @@ export class GeminiVideoProvider implements VideoProvider {
       }),
       model,
       "interactions",
-      this.requestTimeoutMs,
+      timeoutMs ?? this.pollTimeoutMs,
       this.apiKey
     );
   }
 
   /**
-   * Builds background Interactions API v1beta payload for Gemini Omni 1.2 Flash (`gemini-omni-1.2-flash`).
-   * Uses natural-language image binding (no deprecated <FIRST_FRAME> / <IMAGE_REF_N> XML tags).
+   * Builds official unary Interactions API v1beta payload for Gemini Omni 1.2 Flash (`gemini-omni-1.2-flash`).
+   *
+   * IMPORTANT (per official Google `omni.md` & `background-execution.md`):
+   * - Do NOT set `background: true`! Background execution is only supported for text/agent
+   *   models (`gemini-4-*`, `gemini-3.8-flash`, `antigravity-*`) and causes `gemini-omni-1.2-flash`
+   *   interactions to fail immediately with `status: "failed"`.
+   * - Instead, call unary `POST /v1beta/interactions` with `response_format: { type: "video", delivery: "uri", ... }`,
+   *   extract the returned `files/<fileId>` URI from `output_video.uri`, and poll `GET /v1beta/files/<fileId>`
+   *   asynchronously until `state === "ACTIVE"`.
    */
   async buildOmniInteractionsPayload(
     req: SubmitVideoTaskRequest
@@ -345,7 +434,7 @@ export class GeminiVideoProvider implements VideoProvider {
         }
       );
       bindingNotes.push(
-        "Use the first image as the exact starting frame and the second image as the final frame, transitioning smoothly between them while preserving exact model facial identity and outfit design."
+        "Use the first image as the starting frame and the second image as the final frame, transitioning smoothly between them while preserving the model's facial appearance and exact outfit design."
       );
     } else if (hasFirst && req.firstFrameUrl) {
       const startImg = await this.resolveImageInput(req.firstFrameUrl);
@@ -362,10 +451,10 @@ export class GeminiVideoProvider implements VideoProvider {
 
       if (extraRefs.length === 0) {
         bindingNotes.push(
-          "Use this image as the exact starting frame, preserving the model's facial identity, hairstyle, and exact 1:1 garment design."
+          "Use this image as the starting frame, preserving the subject's appearance, hairstyle, and exact 1:1 garment design."
         );
       } else {
-        bindingNotes.push("Use image 1 as the exact starting frame.");
+        bindingNotes.push("Use the first image as the starting frame.");
         for (let i = 0; i < extraRefs.length; i += 1) {
           const ref = extraRefs[i];
           const parsed = await this.resolveImageInput(ref.url);
@@ -376,7 +465,7 @@ export class GeminiVideoProvider implements VideoProvider {
           });
           const imgNum = i + 2;
           bindingNotes.push(
-            `Preserve ${ref.roleLabel || "subject identity and garment details"} strictly from image ${imgNum}.`
+            `Preserve ${ref.roleLabel || "subject styling and garment details"} from image ${imgNum}.`
           );
         }
       }
@@ -391,7 +480,7 @@ export class GeminiVideoProvider implements VideoProvider {
           data: parsed.base64Data,
         });
         bindingNotes.push(
-          `Use image ${i + 1} as the reference for ${ref.roleLabel || "subject identity and styling"}.`
+          `Use image ${i + 1} as a reference for ${ref.roleLabel || "subject appearance and styling"}.`
         );
       }
     }
@@ -403,7 +492,6 @@ export class GeminiVideoProvider implements VideoProvider {
 
     return {
       model: cap.id,
-      background: true,
       store: true,
       input: inputParts,
       response_format: {
@@ -418,8 +506,9 @@ export class GeminiVideoProvider implements VideoProvider {
 
   /**
    * Builds Google Veo 3.1 `:predictLongRunning` REST payload.
-   * Enforces Veo API rule: durationSeconds MUST be 8 whenever resolution is 1080p/4k,
-   * lastFrame interpolation is used, or referenceImages are attached.
+   * Enforces official Veo API rules (`veo.md`):
+   * - `durationSeconds` MUST be 8 whenever resolution is 1080p/4k, lastFrame is used, or referenceImages are attached.
+   * - `personGeneration` MUST be `"allow_all"` for Text-to-Video, and `"allow_adult"` for Image-to-Video / Interpolation / ReferenceImages.
    */
   async buildVeoPredictLongRunningPayload(
     req: SubmitVideoTaskRequest
@@ -488,6 +577,11 @@ export class GeminiVideoProvider implements VideoProvider {
 
     instance.prompt = buildGeminiVideoPrompt(req, bindingNotes);
 
+    const hasAnyInputImage =
+      Boolean(instance.image) ||
+      Boolean(instance.lastFrame) ||
+      Boolean(instance.referenceImages);
+
     const requires8s =
       resolution === "1080p" ||
       resolution === "4k" ||
@@ -505,7 +599,7 @@ export class GeminiVideoProvider implements VideoProvider {
       aspectRatio,
       resolution,
       durationSeconds,
-      personGeneration: "allow_adult",
+      personGeneration: hasAnyInputImage ? "allow_adult" : "allow_all",
     };
 
     return {
@@ -530,11 +624,21 @@ export class GeminiVideoProvider implements VideoProvider {
 
     if (cap.apiProtocol === "veo_lro") {
       const veo = await this.buildVeoPredictLongRunningPayload(req);
+      logEvent("info", "gemini_video.submit_request", {
+        protocol: "veo_lro",
+        endpointPath: veo.endpointPath,
+        model: cap.id,
+        mode: req.mode,
+        resolution: req.resolution,
+        durationSeconds: req.durationSeconds,
+      });
+
       const res = await this.requestGeminiJson<{ name?: string; done?: boolean }>(
         "POST",
         veo.endpointPath,
         cap.id,
-        veo.body
+        veo.body,
+        this.pollTimeoutMs
       );
       if (!res.data) {
         this.throwGeminiHttpError(res.httpStatus, res.rawText, cap.id, true);
@@ -545,37 +649,160 @@ export class GeminiVideoProvider implements VideoProvider {
           `Google Veo (${cap.id}) accepted request without returning an operation name.`
         );
       }
+      logEvent("info", "gemini_video.submit_ok", {
+        protocol: "veo_lro",
+        model: cap.id,
+        operationName: opName,
+      });
       return {
         taskId: `${GEMINI_VEO_OPERATION_TASK_PREFIX}${opName}`,
         rawStatus: res.data.done ? "done" : "running",
       };
     }
 
-    // Default: Gemini Interactions API v1beta (`gemini-omni-1.2-flash`)
+    // Default: Unary Gemini Interactions API v1beta (`gemini-omni-1.2-flash`) with `delivery: "uri"`
     const payload = await this.buildOmniInteractionsPayload(req);
-    const res = await this.requestGeminiJson<{ id?: string; status?: string }>(
+    const respFormat = payload.response_format as Record<string, unknown>;
+    const inputList = payload.input as Array<Record<string, unknown>>;
+    const attachedImagesCount = inputList.filter(
+      (p) => p.type === "image"
+    ).length;
+
+    logEvent("info", "gemini_video.submit_request", {
+      protocol: "gemini_interactions_unary_uri",
+      endpointPath: "/v1beta/interactions",
+      model: cap.id,
+      mode: req.mode,
+      aspectRatio: respFormat.aspect_ratio,
+      resolution: respFormat.resolution,
+      duration: respFormat.duration,
+      attachedImagesCount,
+    });
+
+    const res = await this.requestGeminiJson<RawGeminiInteractionResponse>(
       "POST",
       "/v1beta/interactions",
       cap.id,
-      payload
+      payload,
+      this.createTimeoutMs
     );
     if (!res.data) {
-      this.throwGeminiHttpError(res.httpStatus, res.rawText, cap.id, false);
-    }
-    const interactionId = res.data.id?.trim();
-    if (!interactionId) {
-      throw new Error(
-        `Gemini Interactions API (${cap.id}) accepted video task without returning an interaction ID.`
+      this.throwGeminiHttpError(
+        res.httpStatus,
+        res.rawText,
+        cap.id,
+        false,
+        this.createTimeoutMs
       );
     }
-    return {
-      taskId: `${GEMINI_INTERACTION_TASK_PREFIX}${interactionId}`,
-      rawStatus: res.data.status || "in_progress",
-    };
+
+    const interactionId = res.data.id?.trim() || "";
+    const rawStatus = (res.data.status ?? "completed").trim().toLowerCase();
+    const diagError = formatGeminiInteractionDiagnosticError(res.data);
+    const extracted = this.extractVideoFromInteraction(res.data);
+
+    // 1. Check immediate failure or platform errors[] list
+    if (
+      rawStatus === "failed" ||
+      rawStatus === "error" ||
+      rawStatus === "cancelled" ||
+      rawStatus === "canceled" ||
+      rawStatus === "expired" ||
+      (diagError && !extracted.uri && !extracted.hasInlineData)
+    ) {
+      const reason =
+        diagError ||
+        extracted.textExplanation ||
+        "Request rejected by Gemini video safety or policy filter (recognizable public figures and minors are restricted).";
+      logEvent("error", "gemini_video.submit_failed", {
+        model: cap.id,
+        interactionId: interactionId || null,
+        rawStatus,
+        reason: reason.slice(0, 400),
+      });
+      throw new Error(
+        `Gemini Omni 1.2 Flash video generation failed (${rawStatus}${
+          interactionId ? `, id=${interactionId}` : ""
+        }): ${reason}`
+      );
+    }
+
+    // 2. Primary `delivery: "uri"` path: extract `files/<fileId>` from creation response
+    // (per Google `omni.md`, `output_video.uri` is returned on initial creation, then polled via Files API until ACTIVE)
+    if (extracted.uri) {
+      const fileId = extractGeminiFileId(extracted.uri);
+      if (fileId) {
+        logEvent("info", "gemini_video.submit_ok", {
+          protocol: "gemini_interactions_unary_uri",
+          model: cap.id,
+          interactionId: interactionId || null,
+          fileId,
+          rawStatus,
+        });
+        return {
+          taskId: `${GEMINI_FILE_TASK_PREFIX}${fileId}${
+            interactionId ? `|${interactionId}` : ""
+          }`,
+          rawStatus: "file_processing",
+        };
+      }
+    }
+
+    // 3. Inline base64 video returned directly in creation response (when `store: true` saved the interaction)
+    if (extracted.hasInlineData && interactionId) {
+      logEvent("info", "gemini_video.submit_ok", {
+        protocol: "gemini_interactions_inline_stored",
+        model: cap.id,
+        interactionId,
+        outputIndex: extracted.mediaOutputIndex,
+        rawStatus,
+      });
+      return {
+        taskId: `${GEMINI_READY_INTERACTION_TASK_PREFIX}${interactionId}:${extracted.mediaOutputIndex}`,
+        rawStatus: "completed",
+      };
+    }
+
+    // 4. Async/in-progress interaction fallback (if server returned queued/in_progress before output_video)
+    if (
+      (rawStatus === "in_progress" ||
+        rawStatus === "queued" ||
+        rawStatus === "processing" ||
+        rawStatus === "running") &&
+      interactionId
+    ) {
+      logEvent("info", "gemini_video.submit_ok", {
+        protocol: "gemini_interactions_polling",
+        model: cap.id,
+        interactionId,
+        rawStatus,
+      });
+      return {
+        taskId: `${GEMINI_INTERACTION_TASK_PREFIX}${interactionId}`,
+        rawStatus,
+      };
+    }
+
+    // 5. Completed without any video content (e.g. text-only safety refusal)
+    const noVideoReason =
+      extracted.textExplanation ||
+      diagError ||
+      "Gemini completed without returning video output. Check prompt wording or try a different portrait/reference image (Google blocks recognizable public figures and minors).";
+    logEvent("error", "gemini_video.no_video_output", {
+      model: cap.id,
+      interactionId: interactionId || null,
+      rawStatus,
+      reason: noVideoReason.slice(0, 400),
+    });
+    throw new Error(
+      `Gemini Omni 1.2 Flash returned no video (${
+        interactionId ? `id=${interactionId}` : rawStatus
+      }): ${noVideoReason}`
+    );
   }
 
   private extractVideoFromInteraction(
-    data: RawGeminiInteractionPollResponse
+    data: RawGeminiInteractionResponse
   ): {
     uri?: string;
     hasInlineData: boolean;
@@ -602,11 +829,17 @@ export class GeminiVideoProvider implements VideoProvider {
     }
     if (Array.isArray(data.steps)) {
       for (const step of data.steps) {
-        if (step.type === "user_input" || step.role === "user") continue;
+        if (
+          step.type === "user_input" ||
+          step.type === "thought" ||
+          step.role === "user"
+        ) {
+          continue;
+        }
         if (!Array.isArray(step.content)) continue;
         for (const part of step.content) {
           if (!part || typeof part !== "object") continue;
-          if (typeof part.text === "string" && part.text.trim()) {
+          if (part.type !== "thought" && typeof part.text === "string" && part.text.trim()) {
             texts.push(part.text.trim());
           }
           candidates.push(part);
@@ -645,9 +878,19 @@ export class GeminiVideoProvider implements VideoProvider {
     taskId: string,
     fileId: string
   ): Promise<QueryVideoTaskResult> {
+    const cleanFileId = extractGeminiFileId(fileId);
+    if (!cleanFileId) {
+      return {
+        taskId,
+        status: "failed",
+        rawStatus: "invalid_file_id",
+        errorMessage: "Invalid Gemini Files video identifier.",
+      };
+    }
+
     const fileRes = await this.requestGeminiJson<RawGeminiFileStatusResponse>(
       "GET",
-      `/v1beta/files/${encodeURIComponent(fileId)}`,
+      `/v1beta/files/${encodeURIComponent(cleanFileId)}`,
       "gemini-files"
     );
 
@@ -661,13 +904,19 @@ export class GeminiVideoProvider implements VideoProvider {
         };
       }
       if (state === "FAILED") {
+        const msg =
+          fileRes.data.error?.message ||
+          `Gemini Files post-processing failed for files/${cleanFileId}.`;
+        logEvent("error", "gemini_video.file_failed", {
+          taskId,
+          fileId: cleanFileId,
+          error: msg,
+        });
         return {
           taskId,
           status: "failed",
           rawStatus: "file_failed",
-          errorMessage:
-            fileRes.data.error?.message ||
-            `Gemini Files post-processing failed for files/${fileId}.`,
+          errorMessage: msg,
         };
       }
     }
@@ -676,8 +925,8 @@ export class GeminiVideoProvider implements VideoProvider {
       taskId,
       status: "completed",
       rawStatus: "completed",
-      videoUrl: `gemini://file/${fileId}`,
-      providerVideoId: fileId,
+      videoUrl: `gemini://file/${cleanFileId}`,
+      providerVideoId: cleanFileId,
     };
   }
 
@@ -694,7 +943,7 @@ export class GeminiVideoProvider implements VideoProvider {
       };
     }
 
-    const res = await this.requestGeminiJson<RawGeminiInteractionPollResponse>(
+    const res = await this.requestGeminiJson<RawGeminiInteractionResponse>(
       "GET",
       `/v1beta/interactions/${encodeURIComponent(interactionId)}`,
       "gemini-omni-1.2-flash"
@@ -709,6 +958,9 @@ export class GeminiVideoProvider implements VideoProvider {
     }
 
     const rawStatus = (res.data.status ?? "in_progress").trim().toLowerCase();
+    const diagError = formatGeminiInteractionDiagnosticError(res.data);
+    const extracted = this.extractVideoFromInteraction(res.data);
+
     if (
       rawStatus === "failed" ||
       rawStatus === "error" ||
@@ -716,21 +968,26 @@ export class GeminiVideoProvider implements VideoProvider {
       rawStatus === "canceled" ||
       rawStatus === "expired"
     ) {
+      const errorMessage =
+        diagError ||
+        extracted.textExplanation ||
+        `Gemini video interaction (${interactionId}) ended with status '${rawStatus}'. Note: Gemini Omni 1.2 Flash requires unary execution (re-submit a new task rather than retrying an old background interaction).`;
+      logEvent("error", "gemini_video.poll_failed", {
+        interactionId,
+        rawStatus,
+        error: errorMessage.slice(0, 400),
+      });
       return {
         taskId,
         status: "failed",
         rawStatus,
-        errorMessage:
-          res.data.error?.message ||
-          `Gemini video interaction ended with status '${rawStatus}'.`,
+        errorMessage,
       };
     }
 
     if (rawStatus === "queued" || rawStatus === "pending") {
       return { taskId, status: "queued", rawStatus };
     }
-
-    const extracted = this.extractVideoFromInteraction(res.data);
 
     if (
       rawStatus !== "completed" &&
@@ -771,13 +1028,20 @@ export class GeminiVideoProvider implements VideoProvider {
       };
     }
 
+    const noVidMsg =
+      diagError ||
+      extracted.textExplanation ||
+      "Gemini interaction completed without producing a video output (prompt or reference image may have triggered safety filtering).";
+    logEvent("error", "gemini_video.poll_no_video", {
+      interactionId,
+      rawStatus,
+      error: noVidMsg.slice(0, 400),
+    });
     return {
       taskId,
       status: "failed",
       rawStatus: "no_video_output",
-      errorMessage:
-        extracted.textExplanation ||
-        "Gemini interaction completed without producing a video output (prompt or reference image may have triggered safety filtering).",
+      errorMessage: noVidMsg,
     };
   }
 
@@ -817,12 +1081,18 @@ export class GeminiVideoProvider implements VideoProvider {
     }
 
     if (res.data.error) {
+      const msg =
+        res.data.error.message || "Google Veo video generation failed.";
+      logEvent("error", "gemini_video.veo_failed", {
+        operationName: cleanOp,
+        code: res.data.error.code,
+        error: msg,
+      });
       return {
         taskId,
         status: "failed",
         rawStatus: "failed",
-        errorMessage:
-          res.data.error.message || "Google Veo video generation failed.",
+        errorMessage: msg,
       };
     }
 
@@ -838,6 +1108,10 @@ export class GeminiVideoProvider implements VideoProvider {
         Array.isArray(raiReasons) && raiReasons.length > 0
           ? `Google Veo safety filter blocked output: ${raiReasons.join("; ")}`
           : "Google Veo operation finished without returning any video sample.";
+      logEvent("warn", "gemini_video.veo_rai_filtered", {
+        operationName: cleanOp,
+        reason: reasonMsg,
+      });
       return {
         taskId,
         status: "failed",
@@ -878,7 +1152,8 @@ export class GeminiVideoProvider implements VideoProvider {
       taskId,
       status: "failed",
       rawStatus: "missing_uri",
-      errorMessage: "Google Veo operation completed without a downloadable video URI.",
+      errorMessage:
+        "Google Veo operation completed without a downloadable video URI.",
     };
   }
 
@@ -886,6 +1161,27 @@ export class GeminiVideoProvider implements VideoProvider {
     _mode: VideoMode,
     taskId: string
   ): Promise<QueryVideoTaskResult> {
+    if (taskId.startsWith(GEMINI_FILE_TASK_PREFIX)) {
+      const rest = taskId.slice(GEMINI_FILE_TASK_PREFIX.length);
+      const fileId = rest.split("|")[0]?.trim() ?? "";
+      return this.verifyGeminiFileReady(taskId, fileId);
+    }
+
+    if (taskId.startsWith(GEMINI_READY_INTERACTION_TASK_PREFIX)) {
+      const rest = taskId.slice(GEMINI_READY_INTERACTION_TASK_PREFIX.length);
+      const lastColon = rest.lastIndexOf(":");
+      const interactionId = lastColon > 0 ? rest.slice(0, lastColon) : rest;
+      const idx =
+        lastColon > 0 ? Number.parseInt(rest.slice(lastColon + 1), 10) || 0 : 0;
+      return {
+        taskId,
+        status: "completed",
+        rawStatus: "completed",
+        videoUrl: `gemini://interaction/${interactionId}:${idx}`,
+        providerVideoId: interactionId,
+      };
+    }
+
     if (taskId.startsWith(GEMINI_VEO_OPERATION_TASK_PREFIX)) {
       return this.queryVeoOperationTask(
         taskId,
@@ -900,7 +1196,7 @@ export class GeminiVideoProvider implements VideoProvider {
   }
 
   parseWebhookPayload(_body: unknown): QueryVideoTaskResult | null {
-    // Gemini Interactions & Veo LRO use background polling rather than push webhooks
+    // Gemini Interactions & Veo LRO use Files/Operation polling rather than push webhooks
     return null;
   }
 

@@ -885,9 +885,9 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     allowedPayloadFields: ["model", "background", "store", "input", "response_format"],
     estimatedCostPerSecondUsd: { "480p": 0.03, "720p": 0.04, "1080p": 0.07, "4k": 0.14 },
     notesVi:
-      "Model tạo video chủ lực mới nhất trên Gemini API (Interactions v1beta): 3–15s/cảnh (nối cảnh Storyreel tới 60s), 720p/1080p/4K, tự sinh âm thanh gốc, First+Last Frame (3–10s) và tới 6 ảnh tham chiếu.",
+      "Model tạo video chủ lực chính thức cho GEMINI_API_KEY (Interactions v1beta unary + URI delivery): 3–15s/cảnh (nối cảnh tới 60s), tự sinh âm thanh gốc, First+Last Frame (3–10s), tới 6 ảnh tham chiếu. Khuyến nghị 720p (native nhanh nhất trên Vercel Free 60s; 1080p/4K thêm bước upscale).",
     notesEn:
-      "Google's flagship Gemini API video model (Interactions v1beta): 3–15s native per pass (up to 60s Storyreel), 720p/1080p/4K, native audio, First+Last frame (3–10s), and up to 6 reference images.",
+      "Google's official active Gemini API video model (Interactions v1beta unary + URI delivery): 3–15s/pass (up to 60s Storyreel), native audio, First+Last frame (3–10s), up to 6 refs. 720p recommended for fastest native render within 60s serverless limits (1080p/4K adds upscaling).",
   },
   "veo-3.1-generate-001": {
     id: "veo-3.1-generate-001",
@@ -913,9 +913,9 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     allowedPayloadFields: ["instances", "parameters"],
     estimatedCostPerSecondUsd: { "480p": 0.15, "720p": 0.2, "1080p": 0.4, "4k": 0.6 },
     notesVi:
-      "Google Veo 3.1 chuẩn điện ảnh qua GEMINI_API_KEY (:predictLongRunning): 4s/6s/8s ở 720p hoặc 8s/cảnh ở 1080p/4K (nối cảnh Storyreel tới 60s), hỗ trợ First+Last Frame, tới 3 ảnh tham chiếu & âm thanh gốc.",
+      "Google Veo 3.1 (:predictLongRunning — 8s/cảnh ở 1080p/4K): Lưu ý Google đã chuyển khóa AI Studio tiêu chuẩn sang Gemini Omni 1.2 Flash; Veo 3.1 GA yêu cầu endpoint Gemini Enterprise / Vertex tương thích.",
     notesEn:
-      "Google Veo 3.1 cinematic video via GEMINI_API_KEY (:predictLongRunning): 4s/6s/8s at 720p or 8s/pass at 1080p/4K (up to 60s Storyreel), First+Last frame, up to 3 reference images & native audio.",
+      "Google Veo 3.1 (:predictLongRunning — 8s/pass at 1080p/4K): Note that standard AI Studio keys now route video generation through Gemini Omni 1.2 Flash; GA Veo 3.1 requires a Gemini Enterprise / Vertex-compatible endpoint.",
   },
   "veo-3.1-fast-generate-001": {
     id: "veo-3.1-fast-generate-001",
@@ -941,9 +941,9 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     allowedPayloadFields: ["instances", "parameters"],
     estimatedCostPerSecondUsd: { "480p": 0.1, "720p": 0.15, "1080p": 0.15, "4k": 0.35 },
     notesVi:
-      "Google Veo 3.1 Fast: tốc độ render nhanh, chi phí tiết kiệm, hỗ trợ 720p/1080p/4K (8s/cảnh ở 1080p/4K, nối cảnh tới 60s), First+Last Frame & âm thanh gốc.",
+      "Google Veo 3.1 Fast (:predictLongRunning): bản render nhanh của Veo 3.1 (yêu cầu endpoint Gemini Enterprise / Vertex tương thích; dùng Gemini Omni 1.2 Flash cho khóa Google AI Studio tiêu chuẩn).",
     notesEn:
-      "Google Veo 3.1 Fast: rapid generation and lower cost, 720p/1080p/4K (8s/pass at 1080p/4K, up to 60s Storyreel), First+Last frame & native audio.",
+      "Google Veo 3.1 Fast (:predictLongRunning): rapid Veo 3.1 variant (requires Gemini Enterprise / Vertex-compatible endpoint; use Gemini Omni 1.2 Flash for standard Google AI Studio keys).",
   },
 };
 

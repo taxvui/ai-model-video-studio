@@ -116,6 +116,10 @@ interface RawGeminiInteractionResource {
   create_time?: string | number;
   updated?: string | number;
   updated_at?: string | number;
+  errors?: Array<{
+    code?: string | number;
+    message?: string;
+  }>;
   error?: {
     code?: string | number;
     message?: string;
@@ -567,8 +571,23 @@ export class GeminiMediaHistoryService {
     const raw = resp.data;
     const resolvedId = (raw.id ?? cleanId).trim();
     const rawStatus = String(raw.status ?? "completed").toLowerCase();
+    const diagErrorsMsg = Array.isArray(raw.errors)
+      ? raw.errors
+          .map((e) =>
+            e?.message
+              ? e.code
+                ? `[${e.code}] ${e.message}`
+                : e.message
+              : ""
+          )
+          .filter(Boolean)
+          .join("; ")
+      : "";
     const status: GeminiCloudHistoryItem["status"] =
-      rawStatus === "failed" || rawStatus === "cancelled" || Boolean(raw.error)
+      rawStatus === "failed" ||
+      rawStatus === "cancelled" ||
+      Boolean(raw.error) ||
+      Boolean(diagErrorsMsg)
         ? "failed"
         : rawStatus === "in_progress" ||
             rawStatus === "processing" ||
@@ -692,7 +711,7 @@ export class GeminiMediaHistoryService {
         mediaKind,
         status,
         rawStatus,
-        statusMessage: raw.error?.message || undefined,
+        statusMessage: diagErrorsMsg || raw.error?.message || undefined,
         createdAt: created.iso,
         createdAtMs: created.ms,
         updatedAt: updated,

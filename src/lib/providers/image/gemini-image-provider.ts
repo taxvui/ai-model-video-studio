@@ -17,6 +17,7 @@ import type {
 export interface GeminiInteractionResponseLike {
   id?: string;
   status?: string;
+  errors?: Array<{ code?: string | number; message?: string }>;
   error?: { code?: string | number; message?: string };
   output_text?: string | null;
   output_image?: { data?: string; mime_type?: string } | null;
@@ -471,9 +472,21 @@ export class GeminiImageProvider implements ImageProvider {
       interaction.status === "cancelled" ||
       interaction.status === "incomplete"
     ) {
+      const errFromList = Array.isArray(interaction.errors)
+        ? interaction.errors
+            .map((e) =>
+              e?.message
+                ? e.code
+                  ? `[${e.code}] ${e.message}`
+                  : e.message
+                : ""
+            )
+            .filter(Boolean)
+            .join("; ")
+        : "";
       throw new Error(
         `Gemini (${modelId}) interaction ended with status '${interaction.status}': ${
-          interaction.error?.message || "no image generated"
+          errFromList || interaction.error?.message || "no image generated"
         }`
       );
     }

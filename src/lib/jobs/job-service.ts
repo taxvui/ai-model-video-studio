@@ -1339,10 +1339,15 @@ export class JobService {
     items: GenerationJobItemRecord[],
     maxInFlight = 2
   ): Promise<{ newlySubmittedIds: string[]; submitErrors: number; lastErrorMessage: string }> {
+    const cap = getVideoModelCapability(job.model);
+    // Unary Gemini Omni Interactions generates 1 clip per HTTP call (~15-35s), so submit 1 clip per serverless pass
+    // to stay safely within Vercel Hobby's 60s maxDuration window, pipelining subsequent Storyreel acts on poll ticks.
+    const effectiveMaxInFlight =
+      cap.apiProtocol === "gemini_interactions" ? 1 : maxInFlight;
     const activeInFlight = items.filter(
       (i) => i.status === "processing" || i.status === "downloading"
     ).length;
-    const availableSlots = Math.max(0, maxInFlight - activeInFlight);
+    const availableSlots = Math.max(0, effectiveMaxInFlight - activeInFlight);
     const queuedItems = items
       .filter((i) => i.status === "queued" && !i.providerTaskId)
       .slice(0, availableSlots);
@@ -1415,6 +1420,15 @@ export class JobService {
       } catch (err) {
         submitErrors += 1;
         lastErrorMessage = err instanceof Error ? err.message : String(err);
+        logEvent("error", "job.video_item_submit_failed", {
+          jobId: job.id,
+          itemId: item.id,
+          itemIndex: item.itemIndex,
+          provider: activeVideoProvider.name,
+          model: job.model,
+          mode: seg.mode,
+          error: lastErrorMessage,
+        });
         await this.db.updateJobItem(item.id, {
           status: "failed",
           errorMessage: lastErrorMessage,
@@ -1452,8 +1466,8 @@ export class JobService {
       const stillQueued =
         refreshed?.items.filter((i) => i.status === "queued").length ?? 0;
 
+      const isGem = getVideoModelCapability(job.model).provider === "gemini";
       if (newlySubmittedIds.length === 0 && stillQueued === 0) {
-        const isGem = getVideoModelCapability(job.model).provider === "gemini";
         await this.db.updateJob(jobId, {
           status: "failed",
           progressPct: 100,
@@ -1463,16 +1477,26 @@ export class JobService {
             (isGem
               ? "Gemini / Veo rejected video submission."
               : "Kling rejected video submission."),
+          errorDetail: {
+            provider: job.provider,
+            model: job.model,
+            lastSubmitError: lastErrorMessage || null,
+          },
           completedAt: new Date().toISOString(),
         });
         return;
       }
 
+      // Gemini Omni unary URI tasks return an already-generated Files API URI ready to verify/download immediately
+      const nextPollIso = isGem
+        ? new Date().toISOString()
+        : new Date(Date.now() + this.ctx.env.jobPollIntervalMs).toISOString();
+
       await this.db.updateJob(jobId, {
         status: "processing",
-        progressPct: 30,
+        progressPct: isGem ? 65 : 30,
         providerTaskIds: [...job.providerTaskIds, ...newlySubmittedIds],
-        nextPollAt: new Date(Date.now() + this.ctx.env.jobPollIntervalMs).toISOString(),
+        nextPollAt: nextPollIso,
         errorMessage:
           submitErrors > 0 ? `${submitErrors} sub-task(s) failed to submit.` : null,
       });
@@ -1538,10 +1562,17 @@ export class JobService {
       (job.status === "validating" || job.status === "submitting") &&
       (job.jobType === "video_i2v" || job.jobType === "video_t2v")
     ) {
+      const isGemVideo =
+        getVideoModelCapability(job.model).provider === "gemini";
+      const staleThresholdMs = isGemVideo ? 90_000 : 32_000;
       const updatedMs = Date.parse(job.updatedAt);
-      const ageMs = Number.isFinite(updatedMs) ? Date.now() - updatedMs : 40_000;
-      if (ageMs >= 32_000) {
-        const staleBeforeIso = new Date(Date.now() - 31_000).toISOString();
+      const ageMs = Number.isFinite(updatedMs)
+        ? Date.now() - updatedMs
+        : staleThresholdMs + 5_000;
+      if (ageMs >= staleThresholdMs) {
+        const staleBeforeIso = new Date(
+          Date.now() - (staleThresholdMs - 1_000)
+        ).toISOString();
         const reclaimed = await this.db.reclaimStaleJobForProcessing(
           jobId,
           staleBeforeIso,
@@ -1631,9 +1662,21 @@ export class JobService {
             activeItems += 1;
           }
         } else if (res.status === "failed") {
+          const failMsg =
+            res.errorMessage ??
+            `${activeVideoProvider.name === "gemini" ? "Gemini/Veo" : "Kling"} video task failed`;
+          logEvent("error", "job.video_item_poll_failed", {
+            jobId,
+            itemId: item.id,
+            provider: activeVideoProvider.name,
+            model: activeJob.model,
+            providerTaskId: item.providerTaskId,
+            rawStatus: res.rawStatus,
+            error: failMsg,
+          });
           await this.db.updateJobItem(item.id, {
             status: "failed",
-            errorMessage: res.errorMessage ?? "Kling task failed",
+            errorMessage: failMsg,
           });
         } else {
           activeItems += 1;

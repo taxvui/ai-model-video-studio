@@ -289,7 +289,7 @@ describe("Kling Image Provider & Google Gemini / Veo Video Provider", () => {
     ).rejects.toThrow(/SSRF protection/);
   });
 
-  it("submits and polls Gemini Omni 1.2 Flash background Interactions (waiting for Files API ACTIVE) and Google Veo 3.1 LRO", async () => {
+  it("executes Gemini Omni 1.2 Flash unary URI Interactions (no background=true), parses plural errors[], and enforces Veo 3.1 personGeneration rules", async () => {
     const requests: Array<{ method: string; url: string; body?: unknown }> = [];
     let fileChecks = 0;
 
@@ -299,25 +299,50 @@ describe("Kling Image Provider & Google Gemini / Veo Video Provider", () => {
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       requests.push({ method, url, body });
 
-      // 1. Gemini Omni 1.2 Flash background interaction creation
+      // 1. Gemini Omni 1.2 Flash unary interaction creation returns output_video.uri directly
       if (url.endsWith("/v1beta/interactions") && method === "POST") {
-        return new Response(
-          JSON.stringify({ id: "v1_omni_vid_123", status: "in_progress" }),
-          { status: 200 }
-        );
-      }
+        const promptStr = JSON.stringify(body);
+        if (promptStr.includes("TRIGGER_PLURAL_ERRORS")) {
+          return new Response(
+            JSON.stringify({
+              id: "v1_failed_999",
+              status: "failed",
+              errors: [
+                {
+                  code: "content_blocked",
+                  message:
+                    "Input image contains a recognizable public figure blocked by policy.",
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
 
-      // 2. Poll interaction -> completed with Files API URI
-      if (url.endsWith("/v1beta/interactions/v1_omni_vid_123") && method === "GET") {
         return new Response(
           JSON.stringify({
             id: "v1_omni_vid_123",
             status: "completed",
-            outputs: [
+            output_video: {
+              type: "video",
+              mime_type: "video/mp4",
+              uri: "https://generativelanguage.googleapis.com/v1beta/files/gemvid777:download?alt=media",
+            },
+          }),
+          { status: 200 }
+        );
+      }
+
+      // 2. Poll legacy/fallback failed interaction -> exposes plural errors[] diagnostic message
+      if (url.endsWith("/v1beta/interactions/v1_poll_failed_1") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            id: "v1_poll_failed_1",
+            status: "failed",
+            errors: [
               {
-                type: "video",
-                mime_type: "video/mp4",
-                uri: "https://generativelanguage.googleapis.com/v1beta/files/gemvid777",
+                code: "unsupported_background_mode",
+                message: "Background execution is not supported for gemini-omni-1.2-flash.",
               },
             ],
           }),
@@ -401,15 +426,16 @@ describe("Kling Image Provider & Google Gemini / Veo Video Provider", () => {
       firstFrameUrl: frameDataUri,
       lastFrameUrl: frameDataUri,
       aspectRatio: "9:16",
-      resolution: "1080p",
+      resolution: "720p",
       durationSeconds: 12, // clamped to 10s because both first + last frames are attached
       nativeAudio: false,
     });
-    expect(omniSub.taskId).toBe("gem_int:v1_omni_vid_123");
+    expect(omniSub.taskId).toBe("gem_file:gemvid777|v1_omni_vid_123");
 
     const createReq = requests.find((r) => r.url.endsWith("/v1beta/interactions"));
     const createBody = createReq?.body as Record<string, unknown>;
-    expect(createBody.background).toBe(true);
+    // CRITICAL: background must NOT be set on gemini-omni-1.2-flash!
+    expect(createBody.background).toBeUndefined();
     expect(createBody.store).toBe(true);
     expect((createBody.response_format as Record<string, unknown>).duration).toBe(
       "10s"
@@ -420,7 +446,7 @@ describe("Kling Image Provider & Google Gemini / Veo Video Provider", () => {
     expect(textPart).toContain("starting frame");
     expect(textPart).toContain("final frame");
     expect(textPart).not.toContain("<FIRST_FRAME>");
-    expect(textPart).toContain("Silent video");
+    expect(textPart).toContain("No dialogue");
 
     // First poll: file is still PROCESSING -> returns "processing"
     const poll1 = await provider.queryVideoTask("image2video", omniSub.taskId);
@@ -434,7 +460,28 @@ describe("Kling Image Provider & Google Gemini / Veo Video Provider", () => {
       "/api/gemini/media-proxy?source=file&fileId=gemvid777"
     );
 
-    // Veo 3.1 LRO submit + poll
+    // Plural errors[] array on failed creation & failed interaction poll is surfaced verbatim!
+    await expect(
+      provider.submitVideoTask({
+        model: "gemini-omni-1.2-flash",
+        mode: "text2video",
+        prompt: "TRIGGER_PLURAL_ERRORS",
+        aspectRatio: "9:16",
+        resolution: "720p",
+        durationSeconds: 5,
+      })
+    ).rejects.toThrow(/\[content_blocked\] Input image contains a recognizable public figure/);
+
+    const failedPoll = await provider.queryVideoTask(
+      "text2video",
+      "gem_int:v1_poll_failed_1"
+    );
+    expect(failedPoll.status).toBe("failed");
+    expect(failedPoll.errorMessage).toContain(
+      "[unsupported_background_mode] Background execution is not supported"
+    );
+
+    // Veo 3.1 I2V -> personGeneration: "allow_adult", durationSeconds: 8 at 1080p
     const veoSub = await provider.submitVideoTask({
       model: "veo-3.1-generate-001",
       mode: "image2video",
@@ -447,13 +494,31 @@ describe("Kling Image Provider & Google Gemini / Veo Video Provider", () => {
     expect(veoSub.taskId).toBe(
       "veo_op:models/veo-3.1-generate-001/operations/op-veo-888"
     );
-    const veoCreate = requests.find((r) =>
+    const veoCreates = requests.filter((r) =>
       r.url.includes(":predictLongRunning")
     );
-    const veoParams = (veoCreate?.body as { parameters: Record<string, unknown> })
-      .parameters;
-    expect(veoParams.durationSeconds).toBe(8);
-    expect(veoParams.resolution).toBe("1080p");
+    const veoI2vParams = (
+      veoCreates[0]?.body as { parameters: Record<string, unknown> }
+    ).parameters;
+    expect(veoI2vParams.durationSeconds).toBe(8);
+    expect(veoI2vParams.resolution).toBe("1080p");
+    expect(veoI2vParams.personGeneration).toBe("allow_adult");
+
+    // Veo 3.1 T2V -> personGeneration: "allow_all" per official veo.md spec
+    await provider.submitVideoTask({
+      model: "veo-3.1-generate-001",
+      mode: "text2video",
+      prompt: "Cinematic aerial coastline at golden hour.",
+      aspectRatio: "16:9",
+      resolution: "720p",
+      durationSeconds: 6,
+    });
+    const veoT2vParams = (
+      requests.filter((r) => r.url.includes(":predictLongRunning"))[1]
+        ?.body as { parameters: Record<string, unknown> }
+    ).parameters;
+    expect(veoT2vParams.personGeneration).toBe("allow_all");
+    expect(veoT2vParams.durationSeconds).toBe(6);
 
     const veoPoll = await provider.queryVideoTask("image2video", veoSub.taskId);
     expect(veoPoll.status).toBe("completed");
@@ -516,25 +581,17 @@ describe("Kling Image Provider & Google Gemini / Veo Video Provider", () => {
           });
         }
 
-        // Gemini Omni 1.2 Flash Video mock
+        // Gemini Omni 1.2 Flash Video unary URI mock
         if (url.endsWith("/v1beta/interactions") && method === "POST") {
-          return new Response(
-            JSON.stringify({ id: "v1_job_vid_1", status: "in_progress" }),
-            { status: 200 }
-          );
-        }
-        if (url.endsWith("/v1beta/interactions/v1_job_vid_1") && method === "GET") {
           return new Response(
             JSON.stringify({
               id: "v1_job_vid_1",
               status: "completed",
-              outputs: [
-                {
-                  type: "video",
-                  mime_type: "video/mp4",
-                  uri: "https://generativelanguage.googleapis.com/v1beta/files/jobvidfile1",
-                },
-              ],
+              output_video: {
+                type: "video",
+                mime_type: "video/mp4",
+                uri: "https://generativelanguage.googleapis.com/v1beta/files/jobvidfile1:download?alt=media",
+              },
             }),
             { status: 200 }
           );
@@ -615,7 +672,9 @@ describe("Kling Image Provider & Google Gemini / Veo Video Provider", () => {
 
       const completedVid = await db.getJobById(vidJob.job.id, "u1");
       expect(completedVid?.job.status).toBe("completed");
-      expect(completedVid?.items[0]?.providerTaskId).toBe("gem_int:v1_job_vid_1");
+      expect(completedVid?.items[0]?.providerTaskId).toBe(
+        "gem_file:jobvidfile1|v1_job_vid_1"
+      );
       expect(completedVid?.items[0]?.providerResultUrl).toBe(
         "gemini://file/jobvidfile1"
       );
