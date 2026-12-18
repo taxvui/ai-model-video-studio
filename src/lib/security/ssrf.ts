@@ -15,14 +15,66 @@ export const GEMINI_MEDIA_HOST_SUFFIXES = [
   "gvt1.com",
 ] as const;
 
+export const TIKTOK_HOST_SUFFIXES = [
+  "tiktok.com",
+  "tiktokv.com",
+  "tiktokv.us",
+  "tiktokv.eu",
+  "tiktokcdn.com",
+  "tiktokcdn-us.com",
+  "tiktokcdn-eu.com",
+  "byteoversea.com",
+  "ibytedtos.com",
+  "ibyteimg.com",
+  "muscdn.com",
+  "musical.ly",
+  "ttwstatic.com",
+] as const;
+
+export const INSTAGRAM_HOST_SUFFIXES = [
+  "instagram.com",
+  "instagr.am",
+  "cdninstagram.com",
+  "fbcdn.net",
+] as const;
+
+export const FACEBOOK_HOST_SUFFIXES = [
+  "facebook.com",
+  "fb.com",
+  "fb.watch",
+  "fbcdn.net",
+  "fbsbx.com",
+] as const;
+
+export const SOCIAL_MEDIA_HOST_SUFFIXES = [
+  ...TIKTOK_HOST_SUFFIXES,
+  ...INSTAGRAM_HOST_SUFFIXES,
+  ...FACEBOOK_HOST_SUFFIXES,
+] as const;
+
 const DEFAULT_ALLOWED_MEDIA_SUFFIXES = [
   ...KLING_MEDIA_HOST_SUFFIXES,
+  ...SOCIAL_MEDIA_HOST_SUFFIXES,
   "ai-portrait-gallery.pages.dev",
   "raw.githubusercontent.com",
   "hruiccc.github.io",
   "public.blob.vercel-storage.com",
   "r2.cloudflarestorage.com",
 ];
+
+export function isAllowedSocialMediaUrl(rawUrl: string): boolean {
+  try {
+    const parsed = validateSafeOutboundUrl(rawUrl, {
+      extraAllowedHosts: [...SOCIAL_MEDIA_HOST_SUFFIXES],
+    });
+    const host = parsed.hostname.toLowerCase();
+    return SOCIAL_MEDIA_HOST_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function isAllowedKlingCdnUrl(rawUrl: string): boolean {
   try {

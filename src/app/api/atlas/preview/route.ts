@@ -52,7 +52,11 @@ export async function GET(req: Request) {
     }
   }
 
-  if (!ctx.env.atlasDevRemoteFallback) {
+  const isRemoteSocial = ["tiktok", "facebook", "instagram"].includes(
+    (item.sourceName || "").trim().toLowerCase()
+  );
+
+  if (!isRemoteSocial && !ctx.env.atlasDevRemoteFallback) {
     return apiError(
       "Remote atlas fallback is disabled in this environment. Mirror assets to storage first.",
       404
@@ -70,12 +74,28 @@ export async function GET(req: Request) {
 
   if (!targetUrl) return apiError("No preview URL available", 404);
 
+  const srcLower = (item.sourceName || "").trim().toLowerCase();
+  const upstreamHeaders: Record<string, string> = isRemoteSocial
+    ? {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        ...(srcLower === "tiktok"
+          ? { Referer: "https://www.tiktok.com/" }
+          : srcLower === "instagram"
+            ? { Referer: "https://www.instagram.com/" }
+            : srcLower === "facebook"
+              ? { Referer: "https://www.facebook.com/" }
+              : {}),
+      }
+    : {};
+
   const res = await ssrfSafeFetch(
     targetUrl,
-    {},
+    { headers: upstreamHeaders },
     {
       isDevelopment: ctx.env.appEnv === "development",
-      maxBytes: 20 * 1024 * 1024,
+      maxBytes: 25 * 1024 * 1024,
       timeoutMs: 30_000,
     }
   );

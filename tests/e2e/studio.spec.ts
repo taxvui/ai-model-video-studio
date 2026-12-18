@@ -367,4 +367,216 @@ test.describe("AI Model & Video Studio — Critical Production E2E Flows", () =>
     await expect(page.getByText(/Thời lượng thực tế sẵn sàng: 15s/i)).toBeVisible();
     expect(retriedOnce).toBe(true);
   });
+
+  test("4. Social Batch Scanner (TikTok/Facebook/Instagram), Source-separated Model & Video Libraries, and Motion Control workflow", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    const mockVideos = [
+      {
+        id: "socvid:tiktok:TT-VID-777",
+        platform: "tiktok",
+        externalCode: "TT-VID-777",
+        title: "TikTok Runway Motion 1080p",
+        authorHandle: "tiktok_runway",
+        sourcePostUrl: "https://www.tiktok.com/@tiktok_runway/video/777",
+        remoteVideoUrl: "https://v16-webapp.tiktok.com/runway_1080p.mp4",
+        remoteThumbUrl: TINY_PNG_DATA_URI,
+        streamUrl: "https://v16-webapp.tiktok.com/runway_1080p.mp4",
+        thumbStreamUrl: TINY_PNG_DATA_URI,
+        width: 1080,
+        height: 1920,
+        durationSeconds: 12,
+        tags: ["tiktok", "runway"],
+        createdAt: new Date().toISOString(),
+      },
+    ];
+
+    await page.route("**/api/social/scan", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: true,
+          savedToLibrary: true,
+          savedImagesCount: 2,
+          savedVideosCount: 1,
+          summary: {
+            totalUrls: 2,
+            succeededUrls: 2,
+            failedUrls: 0,
+            extractedImages: 2,
+            extractedVideos: 1,
+          },
+          reports: [
+            {
+              inputUrl: "https://www.instagram.com/p/IGMODEL1/",
+              platform: "instagram",
+              status: "succeeded",
+              images: [{ externalCode: "IG-1", title: "IG Model" }],
+              videos: [],
+            },
+            {
+              inputUrl: "https://www.tiktok.com/@tiktok_runway/video/777",
+              platform: "tiktok",
+              status: "succeeded",
+              images: [],
+              videos: [{ externalCode: "TT-VID-777", title: "TikTok Runway Motion 1080p" }],
+            },
+          ],
+          savedImages: [],
+          savedVideos: mockVideos,
+        }),
+      });
+    });
+
+    await page.route("**/api/social/videos*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: mockVideos,
+          total: 1,
+          page: 1,
+          pageSize: 12,
+          summary: {
+            total: 1,
+            byPlatform: { tiktok: 1, facebook: 0, instagram: 0 },
+          },
+        }),
+      });
+    });
+
+    await page.route("**/api/atlas?*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              id: "model:social:instagram:IG-1",
+              atlasKind: "model",
+              externalCode: "IG-1",
+              title: "Instagram Haute Couture Model",
+              subtitle: "@ig_couture · Instagram HD (1440×1800)",
+              category: "instagram",
+              subCategory: "social_import",
+              hairKey: "",
+              hairStyle: "",
+              colorKey: "",
+              materialKey: "",
+              seasonKey: "",
+              styleTags: ["instagram"],
+              poseAction: "",
+              angles: [],
+              width: 1440,
+              height: 1800,
+              mirrorStatus: "remote_only",
+              sourceName: "instagram",
+              license: "Social Reference (INSTAGRAM)",
+              highResInputUrl: "https://scontent.cdninstagram.com/ig_full_1440.jpg",
+              thumbUrl: TINY_PNG_DATA_URI,
+              fullUrl: TINY_PNG_DATA_URI,
+            },
+          ],
+          total: 1,
+          page: 1,
+          pageSize: 24,
+          summary: {
+            totalByKind: { model: 1 },
+            mirrorByStatus: { remote_only: 1 },
+            modelBySource: { instagram: 1, tiktok: 0, facebook: 0, "RuiC-PoseAtlas": 0 },
+            facets: {
+              categories: [],
+              hairs: [],
+              colors: [],
+              materials: [],
+              seasons: [],
+              poseActions: [],
+            },
+          },
+        }),
+      });
+    });
+
+    await signInAsAdmin(page);
+    await page.goto("/library/models");
+
+    // Verify source filter tabs exist on Model Library
+    await expect(page.getByText(/Nguồn người mẫu:|Model Source:/i)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Instagram \(1\)/i }).last()
+    ).toBeVisible();
+
+    // Run a batch social scan
+    await page
+      .locator("textarea")
+      .first()
+      .fill(
+        "https://www.instagram.com/p/IGMODEL1/\nhttps://www.tiktok.com/@tiktok_runway/video/777"
+      );
+    await page
+      .getByRole("button", { name: /Quét & Lưu vào Thư viện|Scan & Save to Library/i })
+      .click();
+    await expect(page.getByText(/2\/2 URL OK/i)).toBeVisible();
+
+    // Select the Instagram model image as active model reference
+    await page.getByRole("button", { name: /^Chọn$|^Select$/i }).first().click();
+
+    // Click "Tạo chuyển động với Nhân vật" on the scanned TikTok video -> redirects to /studio/video in Motion Control mode!
+    await page
+      .getByRole("button", {
+        name: /Tạo chuyển động với Nhân vật|Animate Selected Character/i,
+      })
+      .first()
+      .click();
+
+    await expect(page).toHaveURL(/\/studio\/video/);
+    await expect(
+      page.getByText(/Tạo Chuyển Động Theo Video Mẫu|Motion Control — Animate/i)
+    ).toBeVisible();
+
+    let capturedMotionPayload: Record<string, unknown> | null = null;
+    await page.route("**/api/jobs/video", async (route) => {
+      capturedMotionPayload = route.request().postDataJSON() as Record<string, unknown>;
+      await route.fulfill({
+        status: 202,
+        contentType: "application/json",
+        body: JSON.stringify({
+          job: {
+            id: "e2e-mc-job-1",
+            status: "processing",
+            progressPct: 25,
+            model: "kling-4.0",
+            aspectRatio: "9:16",
+            requestedResolution: "1080p",
+            errorMessage: null,
+            estimatedCostUsd: 0.8,
+          },
+          items: [
+            {
+              id: "mc-item-1",
+              itemIndex: 0,
+              status: "processing",
+              signedUrl: null,
+              errorMessage: null,
+              durationSeconds: 10,
+            },
+          ],
+        }),
+      });
+    });
+
+    await page
+      .getByRole("button", { name: /Khởi tạo tác vụ Kling Video|Submit Kling Video Job/i })
+      .click();
+
+    await expect.poll(() => capturedMotionPayload).not.toBeNull();
+    expect(capturedMotionPayload!.mode).toBe("motion_control");
+    expect(capturedMotionPayload!.motionSocialVideoId).toBe("socvid:tiktok:TT-VID-777");
+    expect(capturedMotionPayload!.characterReferenceRef).toBe(
+      "atlas:model:social:instagram:IG-1"
+    );
+  });
 });

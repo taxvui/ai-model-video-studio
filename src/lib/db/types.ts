@@ -248,8 +248,38 @@ export interface GenerationJobItemRecord {
   updatedAt: string;
 }
 
+export type SocialPlatform = "tiktok" | "facebook" | "instagram";
+
+export interface SocialVideoRecord {
+  id: string;
+  userId: string;
+  platform: SocialPlatform;
+  externalCode: string;
+  title: string;
+  authorHandle: string;
+  sourcePostUrl: string;
+  remoteVideoUrl: string;
+  remoteThumbUrl: string | null;
+  mimeType: string;
+  width: number | null;
+  height: number | null;
+  durationSeconds: number | null;
+  tags: string[];
+  rawMetadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface SocialVideoQueryFilter {
+  userId?: string;
+  platform?: SocialPlatform;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}
+
 export interface AtlasQueryFilter {
   kind?: AtlasKind;
+  sourceName?: string;
   search?: string;
   category?: string;
   hairKey?: string;
@@ -303,6 +333,7 @@ export interface DatabaseProvider {
   getAtlasSummary(): Promise<{
     totalByKind: Record<string, number>;
     mirrorByStatus: Record<string, number>;
+    modelBySource?: Record<string, number>;
     facets: {
       categories: string[];
       hairs: string[];
@@ -318,6 +349,21 @@ export interface DatabaseProvider {
     storageThumbKey?: string | null,
     storageFullKey?: string | null
   ): Promise<void>;
+  deleteSocialAtlasAssets(ids: string[]): Promise<number>;
+
+  // Social Videos (remote-only URLs from TikTok, Facebook, Instagram — zero binary downloads)
+  upsertSocialVideos(
+    videos: Array<Omit<SocialVideoRecord, "createdAt">>
+  ): Promise<number>;
+  querySocialVideos(
+    filter: SocialVideoQueryFilter
+  ): Promise<PaginatedResult<SocialVideoRecord>>;
+  getSocialVideoById(id: string, userId?: string): Promise<SocialVideoRecord | null>;
+  getSocialVideoSummary(userId?: string): Promise<{
+    total: number;
+    byPlatform: Record<string, number>;
+  }>;
+  deleteSocialVideos(ids: string[], userId: string): Promise<number>;
 
   // User Assets
   createUserAsset(asset: Omit<UserAssetRecord, "createdAt">): Promise<UserAssetRecord>;

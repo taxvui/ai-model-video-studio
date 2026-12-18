@@ -16,6 +16,8 @@ import type {
   PaginatedResult,
   ProductRecord,
   SessionRecord,
+  SocialVideoQueryFilter,
+  SocialVideoRecord,
   UserAssetKind,
   UserAssetRecord,
   UserRecord,
@@ -27,6 +29,8 @@ interface JsonStoreState {
   users: UserRecord[];
   sessions: SessionRecord[];
   userAssets: UserAssetRecord[];
+  socialAtlasAssets: AtlasAssetRecord[];
+  socialVideos: SocialVideoRecord[];
   products: ProductRecord[];
   characterProfiles: CharacterProfileRecord[];
   videoIdeas: VideoIdeaRecord[];
@@ -41,6 +45,8 @@ function emptyState(): JsonStoreState {
     users: [],
     sessions: [],
     userAssets: [],
+    socialAtlasAssets: [],
+    socialVideos: [],
     products: [],
     characterProfiles: [],
     videoIdeas: [],
@@ -278,6 +284,9 @@ export async function createJsonLocalDatabaseProvider(
     const initialAtlas = await loadBundledPoseAtlasCatalog();
     for (const item of initialAtlas) atlasMap.set(item.id, item);
   }
+  for (const socialItem of state.socialAtlasAssets ?? []) {
+    atlasMap.set(socialItem.id, socialItem);
+  }
   const rateLimits = new Map<string, { windowStartMs: number; count: number }>();
 
   return {
@@ -345,19 +354,37 @@ export async function createJsonLocalDatabaseProvider(
 
     async upsertAtlasAssets(assets) {
       const now = new Date().toISOString();
+      let persistedSocial = false;
       for (const a of assets) {
         const existing = atlasMap.get(a.id);
-        atlasMap.set(a.id, { ...a, createdAt: existing?.createdAt ?? now });
+        const rec: AtlasAssetRecord = { ...a, createdAt: existing?.createdAt ?? now };
+        atlasMap.set(a.id, rec);
+        if (
+          ["tiktok", "facebook", "instagram"].includes(
+            (a.sourceName || "").trim().toLowerCase()
+          )
+        ) {
+          state.socialAtlasAssets = (state.socialAtlasAssets ?? []).filter(
+            (x) => x.id !== a.id
+          );
+          state.socialAtlasAssets.unshift(rec);
+          persistedSocial = true;
+        }
       }
+      if (persistedSocial) saveFn();
       return assets.length;
     },
     async queryAtlasAssets(filter: AtlasQueryFilter): Promise<PaginatedResult<AtlasAssetRecord>> {
       const page = Math.max(1, filter.page ?? 1);
       const pageSize = Math.min(100, Math.max(1, filter.pageSize ?? 24));
       const q = filter.search?.trim().toLowerCase();
+      const srcFilter = filter.sourceName?.trim().toLowerCase();
 
       const filtered = Array.from(atlasMap.values()).filter((a) => {
         if (filter.kind && a.atlasKind !== filter.kind) return false;
+        if (srcFilter && (a.sourceName || "").trim().toLowerCase() !== srcFilter) {
+          return false;
+        }
         if (filter.category && a.category !== filter.category) return false;
         if (filter.hairKey && a.hairKey !== filter.hairKey) return false;
         if (filter.colorKey && a.colorKey !== filter.colorKey) return false;
@@ -378,6 +405,18 @@ export async function createJsonLocalDatabaseProvider(
         return true;
       });
 
+      filtered.sort((a, b) => {
+        const aSocial = ["tiktok", "facebook", "instagram"].includes(
+          (a.sourceName || "").toLowerCase()
+        );
+        const bSocial = ["tiktok", "facebook", "instagram"].includes(
+          (b.sourceName || "").toLowerCase()
+        );
+        if (aSocial !== bSocial) return aSocial ? -1 : 1;
+        if (aSocial && bSocial) return b.createdAt.localeCompare(a.createdAt);
+        return a.externalCode.localeCompare(b.externalCode);
+      });
+
       const start = (page - 1) * pageSize;
       return {
         items: filtered.slice(start, start + pageSize),
@@ -392,6 +431,7 @@ export async function createJsonLocalDatabaseProvider(
     async getAtlasSummary() {
       const totalByKind: Record<string, number> = {};
       const mirrorByStatus: Record<string, number> = {};
+      const modelBySource: Record<string, number> = {};
       const categories = new Set<string>();
       const hairs = new Set<string>();
       const colors = new Set<string>();
@@ -402,6 +442,10 @@ export async function createJsonLocalDatabaseProvider(
       for (const a of atlasMap.values()) {
         totalByKind[a.atlasKind] = (totalByKind[a.atlasKind] ?? 0) + 1;
         mirrorByStatus[a.mirrorStatus] = (mirrorByStatus[a.mirrorStatus] ?? 0) + 1;
+        if (a.atlasKind === "model") {
+          const src = (a.sourceName || "RuiC-PoseAtlas").trim() || "RuiC-PoseAtlas";
+          modelBySource[src] = (modelBySource[src] ?? 0) + 1;
+        }
         if (a.category) categories.add(a.category);
         if (a.hairKey) hairs.add(a.hairKey);
         if (a.colorKey) colors.add(a.colorKey);
@@ -413,6 +457,7 @@ export async function createJsonLocalDatabaseProvider(
       return {
         totalByKind,
         mirrorByStatus,
+        modelBySource,
         facets: {
           categories: [...categories].sort(),
           hairs: [...hairs].sort(),
@@ -430,6 +475,101 @@ export async function createJsonLocalDatabaseProvider(
         if (thumbKey !== undefined) item.storageThumbKey = thumbKey;
         if (fullKey !== undefined) item.storageFullKey = fullKey;
       }
+    },
+    async deleteSocialAtlasAssets(ids) {
+      const idSet = new Set(ids.map((s) => s.trim()).filter(Boolean));
+      let deleted = 0;
+      for (const id of idSet) {
+        const existing = atlasMap.get(id);
+        if (
+          existing &&
+          ["tiktok", "facebook", "instagram"].includes(
+            (existing.sourceName || "").trim().toLowerCase()
+          )
+        ) {
+          atlasMap.delete(id);
+          deleted += 1;
+        }
+      }
+      if (deleted > 0) {
+        state.socialAtlasAssets = (state.socialAtlasAssets ?? []).filter(
+          (x) => !idSet.has(x.id)
+        );
+        saveFn();
+      }
+      return deleted;
+    },
+
+    async upsertSocialVideos(videos) {
+      const now = new Date().toISOString();
+      state.socialVideos = state.socialVideos ?? [];
+      for (const v of videos) {
+        const idx = state.socialVideos.findIndex((x) => x.id === v.id);
+        const rec: SocialVideoRecord = {
+          ...v,
+          createdAt: idx >= 0 ? state.socialVideos[idx].createdAt : now,
+        };
+        if (idx >= 0) {
+          state.socialVideos[idx] = rec;
+        } else {
+          state.socialVideos.unshift(rec);
+        }
+      }
+      saveFn();
+      return videos.length;
+    },
+    async querySocialVideos(filter: SocialVideoQueryFilter) {
+      const page = Math.max(1, filter.page ?? 1);
+      const pageSize = Math.min(100, Math.max(1, filter.pageSize ?? 24));
+      const q = filter.search?.trim().toLowerCase();
+      const all = state.socialVideos ?? [];
+      const filtered = all.filter((v) => {
+        if (filter.userId && v.userId !== filter.userId) return false;
+        if (filter.platform && v.platform !== filter.platform) return false;
+        if (q) {
+          const hay = `${v.title} ${v.authorHandle} ${v.externalCode} ${v.sourcePostUrl} ${(v.tags ?? []).join(" ")}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const start = (page - 1) * pageSize;
+      return {
+        items: filtered.slice(start, start + pageSize),
+        total: filtered.length,
+        page,
+        pageSize,
+      };
+    },
+    async getSocialVideoById(id, userId) {
+      const all = state.socialVideos ?? [];
+      return (
+        all.find((v) => v.id === id && (!userId || v.userId === userId)) ?? null
+      );
+    },
+    async getSocialVideoSummary(userId) {
+      const all = (state.socialVideos ?? []).filter(
+        (v) => !userId || v.userId === userId
+      );
+      const byPlatform: Record<string, number> = {
+        tiktok: 0,
+        facebook: 0,
+        instagram: 0,
+      };
+      for (const v of all) {
+        byPlatform[v.platform] = (byPlatform[v.platform] ?? 0) + 1;
+      }
+      return { total: all.length, byPlatform };
+    },
+    async deleteSocialVideos(ids, userId) {
+      const idSet = new Set(ids.map((s) => s.trim()).filter(Boolean));
+      const before = (state.socialVideos ?? []).length;
+      state.socialVideos = (state.socialVideos ?? []).filter(
+        (v) => !(v.userId === userId && idSet.has(v.id))
+      );
+      const removed = before - state.socialVideos.length;
+      if (removed > 0) saveFn();
+      return removed;
     },
 
     async createUserAsset(asset) {

@@ -5,12 +5,15 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ExternalLink,
   Info,
   Search,
   Sparkles,
+  Trash2,
   Upload,
   UserPlus,
 } from "lucide-react";
+import { platformBadgeStyle } from "@/components/library/SocialMediaScannerAndVideoLibrary";
 import { useStudio, type SelectedReferenceChip } from "@/components/providers/StudioProvider";
 import { uploadStudioAsset } from "@/lib/client/upload-asset";
 import {
@@ -65,6 +68,7 @@ interface AtlasBrowserProps {
   titleEn: string;
   subtitleVi: string;
   subtitleEn: string;
+  refreshKey?: number;
   onSaveCharacterClick?: (chip: SelectedReferenceChip) => void;
 }
 
@@ -74,6 +78,7 @@ export function AtlasBrowser({
   titleEn,
   subtitleVi,
   subtitleEn,
+  refreshKey = 0,
   onSaveCharacterClick,
 }: AtlasBrowserProps) {
   const { locale, draft, updateDraft, pushToast } = useStudio();
@@ -84,6 +89,8 @@ export function AtlasBrowser({
   const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState("");
+  const [sourceName, setSourceName] = useState("");
+  const [modelBySource, setModelBySource] = useState<Record<string, number>>({});
   const [hairKey, setHairKey] = useState("");
   const [colorKey, setColorKey] = useState("");
   const [materialKey, setMaterialKey] = useState("");
@@ -120,6 +127,7 @@ export function AtlasBrowser({
         pageSize: "24",
       });
       if (search.trim()) qs.set("search", search.trim());
+      if (sourceName) qs.set("sourceName", sourceName);
       if (hairKey) qs.set("hairKey", hairKey);
       if (colorKey) qs.set("colorKey", colorKey);
       if (materialKey) qs.set("materialKey", materialKey);
@@ -138,6 +146,9 @@ export function AtlasBrowser({
         setItems(data.items ?? []);
         setTotal(data.total ?? 0);
         if (data.summary?.facets) setFacets(data.summary.facets);
+        if (data.summary?.modelBySource) {
+          setModelBySource(data.summary.modelBySource);
+        }
       }
       if (upRes.ok) {
         const upData = await upRes.json();
@@ -146,7 +157,19 @@ export function AtlasBrowser({
     } finally {
       setLoading(false);
     }
-  }, [kind, page, search, hairKey, colorKey, materialKey, seasonKey, poseAction, category]);
+  }, [
+    kind,
+    page,
+    search,
+    sourceName,
+    hairKey,
+    colorKey,
+    materialKey,
+    seasonKey,
+    poseAction,
+    category,
+    refreshKey,
+  ]);
 
   useEffect(() => {
     void fetchCatalog();
@@ -412,6 +435,64 @@ export function AtlasBrowser({
       )}
 
       {/* Filter Bar */}
+      {kind === "model" && (
+        <div className="studio-card flex flex-wrap items-center justify-between gap-2 p-3.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-xs font-bold text-[var(--text-secondary)]">
+              {locale === "vi" ? "Nguồn người mẫu:" : "Model Source:"}
+            </span>
+            {(
+              [
+                {
+                  id: "",
+                  label:
+                    locale === "vi"
+                      ? `Tất cả nguồn (${Object.values(modelBySource).reduce((a, b) => a + b, 0)})`
+                      : `All Sources (${Object.values(modelBySource).reduce((a, b) => a + b, 0)})`,
+                },
+                {
+                  id: "RuiC-PoseAtlas",
+                  label: `RuiC-PoseAtlas (${modelBySource["RuiC-PoseAtlas"] ?? 0})`,
+                },
+                {
+                  id: "tiktok",
+                  label: `TikTok (${modelBySource["tiktok"] ?? modelBySource["TikTok"] ?? 0})`,
+                },
+                {
+                  id: "facebook",
+                  label: `Facebook (${modelBySource["facebook"] ?? modelBySource["Facebook"] ?? 0})`,
+                },
+                {
+                  id: "instagram",
+                  label: `Instagram (${modelBySource["instagram"] ?? modelBySource["Instagram"] ?? 0})`,
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id || "all"}
+                type="button"
+                onClick={() => {
+                  setSourceName(tab.id);
+                  setPage(1);
+                }}
+                className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                  sourceName === tab.id
+                    ? "border-indigo-500 bg-indigo-500/20 text-indigo-300"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] text-[var(--text-secondary)]">
+            {locale === "vi"
+              ? "Ảnh TikTok / Facebook / Instagram lưu 100% bằng link HD gốc"
+              : "Social model photos stored as 100% remote HD links"}
+          </span>
+        </div>
+      )}
+
       <div className="studio-card grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="relative sm:col-span-2">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-secondary)]" />
@@ -614,6 +695,13 @@ export function AtlasBrowser({
                   <span className="absolute left-2 top-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-mono text-white">
                     {item.externalCode}
                   </span>
+                  {kind === "model" && item.sourceName && (
+                    <span
+                      className={`absolute right-2 top-2 rounded-md border px-1.5 py-0.5 text-[9px] font-bold uppercase ${platformBadgeStyle(item.sourceName).className}`}
+                    >
+                      {platformBadgeStyle(item.sourceName).label}
+                    </span>
+                  )}
                   {resolvedHighResUrl && (
                     <span
                       title={resolvedHighResUrl}
@@ -630,9 +718,24 @@ export function AtlasBrowser({
                     <p className="mt-0.5 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
                       {item.subtitle || item.hairStyle || item.category}
                     </p>
-                    <p className="mt-1 truncate text-[10px] text-[var(--text-secondary)]">
-                      {item.license}
-                    </p>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p className="truncate text-[10px] text-[var(--text-secondary)]">
+                        {item.license}
+                      </p>
+                      {["tiktok", "facebook", "instagram"].includes(
+                        (item.sourceName || "").trim().toLowerCase()
+                      ) &&
+                        resolvedHighResUrl && (
+                          <a
+                            href={resolvedHighResUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-semibold text-indigo-300 hover:underline"
+                          >
+                            HD Link <ExternalLink className="h-2.5 w-2.5" />
+                          </a>
+                        )}
+                    </div>
 
                     {kind === "pose" && item.angles.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-1">
@@ -736,6 +839,32 @@ export function AtlasBrowser({
                         className="rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs hover:bg-[var(--bg-elevated)]"
                       >
                         <UserPlus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
+                    {["tiktok", "facebook", "instagram"].includes(
+                      (item.sourceName || "").trim().toLowerCase()
+                    ) && (
+                      <button
+                        type="button"
+                        title={
+                          locale === "vi"
+                            ? "Xóa ảnh quét khỏi thư viện"
+                            : "Remove scanned social image"
+                        }
+                        onClick={async () => {
+                          const res = await fetch("/api/atlas", {
+                            method: "DELETE",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ ids: [item.id] }),
+                          });
+                          if (res.ok) {
+                            await fetchCatalog();
+                          }
+                        }}
+                        className="rounded-lg border border-[var(--border-subtle)] px-2 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-rose-500/15 hover:text-rose-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>

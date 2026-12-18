@@ -261,12 +261,28 @@ export class GeminiVideoProvider implements VideoProvider {
     }
 
     if (/^https?:\/\//i.test(trimmed)) {
+      const lowerHost = (() => {
+        try {
+          return new URL(trimmed).hostname.toLowerCase();
+        } catch {
+          return "";
+        }
+      })();
+      const socialHeaders: Record<string, string> =
+        lowerHost.includes("tiktok") || lowerHost.includes("byte")
+          ? { Referer: "https://www.tiktok.com/" }
+          : lowerHost.includes("instagram")
+            ? { Referer: "https://www.instagram.com/" }
+            : lowerHost.includes("fbcdn") || lowerHost.includes("facebook")
+              ? { Referer: "https://www.facebook.com/" }
+              : {};
+
       const res =
         this.fetchImpl !== fetch
-          ? await this.fetchImpl(trimmed, { method: "GET" })
+          ? await this.fetchImpl(trimmed, { method: "GET", headers: socialHeaders })
           : await ssrfSafeFetch(
               trimmed,
-              { method: "GET" },
+              { method: "GET", headers: socialHeaders },
               { maxBytes: 25 * 1024 * 1024, timeoutMs: 30_000 }
             );
       if (!res.ok) {
@@ -286,6 +302,173 @@ export class GeminiVideoProvider implements VideoProvider {
     return {
       mimeType: "image/png",
       base64Data: trimmed.replace(/\s+/g, ""),
+    };
+  }
+
+  /**
+   * Resolves a reference motion video for Gemini Omni 1.2 Flash R2V (`mode === "motion_control"`).
+   * Streams the remote social video into memory (ZERO disk or web-storage writes!) and uploads it
+   * ephemerally to Google's Files API (`POST /upload/v1beta/files`) so Interactions API receives
+   * `{ type: "video", uri, mime_type }`.
+   */
+  private async resolveMotionVideoPart(
+    rawVideoUrl: string,
+    platformHint?: "tiktok" | "facebook" | "instagram"
+  ): Promise<Record<string, unknown>> {
+    const key = this.assertConfigured();
+    const trimmed = rawVideoUrl.trim();
+
+    if (trimmed.startsWith("data:video/")) {
+      const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(trimmed);
+      if (!match) {
+        throw new Error("Malformed inline motion reference video data URI.");
+      }
+      return {
+        type: "video",
+        mime_type: match[1].trim().toLowerCase() || "video/mp4",
+        data: match[2].replace(/\s+/g, ""),
+      };
+    }
+
+    if (
+      isAllowedGeminiDownloadUrl(trimmed, this.baseUrl) &&
+      trimmed.includes("/files/")
+    ) {
+      return {
+        type: "video",
+        uri: trimmed,
+        mime_type: "video/mp4",
+      };
+    }
+
+    const referer =
+      platformHint === "tiktok"
+        ? "https://www.tiktok.com/"
+        : platformHint === "instagram"
+          ? "https://www.instagram.com/"
+          : platformHint === "facebook"
+            ? "https://www.facebook.com/"
+            : undefined;
+    const reqHeaders: Record<string, string> = {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      Accept: "video/mp4,video/*;q=0.9,*/*;q=0.8",
+      ...(referer ? { Referer: referer } : {}),
+    };
+
+    const videoRes =
+      this.fetchImpl !== fetch
+        ? await this.fetchImpl(trimmed, { method: "GET", headers: reqHeaders })
+        : await ssrfSafeFetch(
+            trimmed,
+            { method: "GET", headers: reqHeaders },
+            { maxBytes: 60 * 1024 * 1024, timeoutMs: 35_000 }
+          );
+
+    if (!videoRes.ok) {
+      throw new Error(
+        `Failed to stream reference motion video from social CDN (HTTP ${videoRes.status}).`
+      );
+    }
+
+    const videoBytes = new Uint8Array(await videoRes.arrayBuffer());
+    if (videoBytes.byteLength === 0) {
+      throw new Error("Reference motion video returned empty content (0 bytes).");
+    }
+    const rawMime =
+      videoRes.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ??
+      "";
+    const mimeType = rawMime.startsWith("video/") ? rawMime : "video/mp4";
+
+    // Start Gemini Files API resumable upload session
+    const startRes = await this.fetchImpl(`${this.baseUrl}/upload/v1beta/files`, {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": key,
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": String(videoBytes.byteLength),
+        "X-Goog-Upload-Header-Content-Type": mimeType,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        file: { display_name: `motion_ref_${Date.now()}` },
+      }),
+    });
+
+    const uploadUrl = startRes.headers.get("x-goog-upload-url")?.trim();
+    if (!startRes.ok || !uploadUrl) {
+      if (videoBytes.byteLength <= 15 * 1024 * 1024) {
+        return {
+          type: "video",
+          mime_type: mimeType,
+          data: bytesToBase64(videoBytes),
+        };
+      }
+      throw new Error(
+        `Gemini Files API resumable session start failed (HTTP ${startRes.status}).`
+      );
+    }
+
+    const finalizeRes = await this.fetchImpl(uploadUrl, {
+      method: "POST",
+      headers: {
+        "Content-Length": String(videoBytes.byteLength),
+        "X-Goog-Upload-Offset": "0",
+        "X-Goog-Upload-Command": "upload, finalize",
+        "Content-Type": mimeType,
+      },
+      body: videoBytes as unknown as BodyInit,
+    });
+
+    if (!finalizeRes.ok) {
+      throw new Error(
+        `Gemini Files API video upload finalize failed (HTTP ${finalizeRes.status}).`
+      );
+    }
+
+    const uploadedJson = (await finalizeRes.json().catch(() => ({}))) as {
+      file?: RawGeminiFileStatusResponse;
+      name?: string;
+      uri?: string;
+      state?: string;
+    };
+    const fileObj = uploadedJson.file ?? uploadedJson;
+    const fileUri = fileObj.uri?.trim();
+    const fileName = fileObj.name?.trim();
+    if (!fileUri) {
+      throw new Error("Gemini Files API upload did not return a file.uri.");
+    }
+
+    let currentState = (fileObj.state ?? "ACTIVE").trim().toUpperCase();
+    if (fileName && currentState === "PROCESSING") {
+      const cleanName = fileName.startsWith("files/")
+        ? fileName
+        : `files/${fileName}`;
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const poll = await this.requestGeminiJson<RawGeminiFileStatusResponse>(
+          "GET",
+          `/v1beta/${cleanName}`,
+          "gemini-omni-1.2-flash",
+          undefined,
+          15_000
+        );
+        currentState = (poll.data?.state ?? "PROCESSING").trim().toUpperCase();
+        if (currentState === "ACTIVE") break;
+        if (currentState === "FAILED") {
+          throw new Error(
+            poll.data?.error?.message ||
+              "Gemini Files API failed to index reference motion video."
+          );
+        }
+      }
+    }
+
+    return {
+      type: "video",
+      uri: fileUri,
+      mime_type: mimeType,
     };
   }
 
@@ -418,7 +601,55 @@ export class GeminiVideoProvider implements VideoProvider {
     const inputParts: Array<Record<string, unknown>> = [];
     const bindingNotes: string[] = [];
 
-    if (hasFirst && hasLast && req.firstFrameUrl && req.lastFrameUrl) {
+    if (req.mode === "motion_control") {
+      if (!req.firstFrameUrl?.trim()) {
+        throw new Error(
+          "Character reference image is required for Gemini Omni 1.2 Flash Motion Control."
+        );
+      }
+      if (!req.motionVideoUrl?.trim()) {
+        throw new Error(
+          "Reference motion video URL is required for Gemini Omni 1.2 Flash Motion Control."
+        );
+      }
+      const charImg = await this.resolveImageInput(req.firstFrameUrl);
+      inputParts.push({
+        type: "image",
+        mime_type: charImg.mimeType,
+        data: charImg.base64Data,
+      });
+
+      if (req.referImageUrls?.length) {
+        const extra = req.referImageUrls.slice(0, 3);
+        for (let i = 0; i < extra.length; i += 1) {
+          const parsed = await this.resolveImageInput(extra[i].url);
+          inputParts.push({
+            type: "image",
+            mime_type: parsed.mimeType,
+            data: parsed.base64Data,
+          });
+          bindingNotes.push(
+            `Preserve ${extra[i].roleLabel || "styling details"} from image ${i + 2}.`
+          );
+        }
+      }
+
+      const videoPart = await this.resolveMotionVideoPart(
+        req.motionVideoUrl,
+        req.motionVideoPlatform
+      );
+      inputParts.push(videoPart);
+
+      if (req.characterOrientation === "image") {
+        bindingNotes.unshift(
+          "Generate a new video of the exact character shown in the first reference image (strictly preserving their facial identity, hairstyle, and 1:1 outfit design, anchored to their initial facing orientation from the reference image) performing the choreography, body movements, and gestures from the reference video."
+        );
+      } else {
+        bindingNotes.unshift(
+          "Generate a new video where the exact character shown in the first reference image (strictly preserving their facial identity, hairstyle, and 1:1 outfit design) performs the exact choreography, body movement, posture transitions, and camera framing from the reference video."
+        );
+      }
+    } else if (hasFirst && hasLast && req.firstFrameUrl && req.lastFrameUrl) {
       const startImg = await this.resolveImageInput(req.firstFrameUrl);
       const endImg = await this.resolveImageInput(req.lastFrameUrl);
       inputParts.push(
@@ -618,11 +849,16 @@ export class GeminiVideoProvider implements VideoProvider {
 
     if (req.mode === "effects") {
       throw new Error(
-        `Kling Effect Templates are not supported on Google model '${cap.id}'. Choose Image-to-Video, Multi-Ref, or Text-to-Video.`
+        `Kling Effect Templates are not supported on Google model '${cap.id}'. Choose Image-to-Video, Multi-Ref, Motion Control, or Text-to-Video.`
       );
     }
 
     if (cap.apiProtocol === "veo_lro") {
+      if (req.mode === "motion_control") {
+        throw new Error(
+          `Motion Control (reference video motion transfer) is supported on Google Gemini Omni 1.2 Flash ('gemini-omni-1.2-flash') and Kling AI, not '${cap.id}'. Please select 'Gemini Omni 1.2 Flash'.`
+        );
+      }
       const veo = await this.buildVeoPredictLongRunningPayload(req);
       logEvent("info", "gemini_video.submit_request", {
         protocol: "veo_lro",

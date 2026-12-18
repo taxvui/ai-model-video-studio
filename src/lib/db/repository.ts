@@ -17,6 +17,9 @@ import type {
   PaginatedResult,
   ProductRecord,
   SessionRecord,
+  SocialPlatform,
+  SocialVideoQueryFilter,
+  SocialVideoRecord,
   StoryboardScene,
   UserAssetKind,
   UserAssetRecord,
@@ -105,6 +108,27 @@ function mapAtlas(row: Record<string, unknown>): AtlasAssetRecord {
     sourceName: String(row.source_name ?? ""),
     license: String(row.license ?? ""),
     sourceUrl: String(row.source_url ?? ""),
+    rawMetadata: safeJson<Record<string, unknown>>(row.raw_metadata_json, {}),
+    createdAt: toIso(row.created_at),
+  };
+}
+
+function mapSocialVideo(row: Record<string, unknown>): SocialVideoRecord {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    platform: String(row.platform) as SocialPlatform,
+    externalCode: String(row.external_code ?? ""),
+    title: String(row.title ?? ""),
+    authorHandle: String(row.author_handle ?? ""),
+    sourcePostUrl: String(row.source_post_url ?? ""),
+    remoteVideoUrl: String(row.remote_video_url),
+    remoteThumbUrl: row.remote_thumb_url ? String(row.remote_thumb_url) : null,
+    mimeType: String(row.mime_type ?? "video/mp4"),
+    width: toNum(row.width),
+    height: toNum(row.height),
+    durationSeconds: toNum(row.duration_seconds),
+    tags: safeJson<string[]>(row.tags_json, []),
     rawMetadata: safeJson<Record<string, unknown>>(row.raw_metadata_json, {}),
     createdAt: toIso(row.created_at),
   };
@@ -461,6 +485,10 @@ export class SqlDatabaseRepository implements DatabaseProvider {
       clauses.push("atlas_kind = ?");
       params.push(filter.kind);
     }
+    if (filter.sourceName && filter.sourceName.trim()) {
+      clauses.push("LOWER(source_name) = LOWER(?)");
+      params.push(filter.sourceName.trim());
+    }
     if (filter.category) {
       clauses.push("category = ?");
       params.push(filter.category);
@@ -506,8 +534,15 @@ export class SqlDatabaseRepository implements DatabaseProvider {
       `SELECT COUNT(*) AS total FROM atlas_assets ${whereSql}`,
       params
     );
+    const orderSql =
+      filter.sourceName &&
+      ["tiktok", "facebook", "instagram"].includes(
+        filter.sourceName.trim().toLowerCase()
+      )
+        ? "ORDER BY created_at DESC, external_code ASC"
+        : "ORDER BY CASE WHEN LOWER(source_name) IN ('tiktok','facebook','instagram') THEN 0 ELSE 1 END ASC, created_at DESC, external_code ASC";
     const rows = await this.sql.queryAll(
-      `SELECT * FROM atlas_assets ${whereSql} ORDER BY external_code ASC LIMIT ? OFFSET ?`,
+      `SELECT * FROM atlas_assets ${whereSql} ${orderSql} LIMIT ? OFFSET ?`,
       [...params, pageSize, offset]
     );
 
@@ -525,13 +560,16 @@ export class SqlDatabaseRepository implements DatabaseProvider {
   }
 
   async getAtlasSummary() {
-    const [kindRows, mirrorRows, catRows, hairRows, colorRows, matRows, seasonRows, poseRows] =
+    const [kindRows, mirrorRows, sourceRows, catRows, hairRows, colorRows, matRows, seasonRows, poseRows] =
       await Promise.all([
         this.sql.queryAll<{ atlas_kind: string; cnt: number | string }>(
           "SELECT atlas_kind, COUNT(*) AS cnt FROM atlas_assets GROUP BY atlas_kind"
         ),
         this.sql.queryAll<{ mirror_status: string; cnt: number | string }>(
           "SELECT mirror_status, COUNT(*) AS cnt FROM atlas_assets GROUP BY mirror_status"
+        ),
+        this.sql.queryAll<{ source_name: string; cnt: number | string }>(
+          "SELECT source_name, COUNT(*) AS cnt FROM atlas_assets WHERE atlas_kind = 'model' GROUP BY source_name"
         ),
         this.sql.queryAll<{ v: string }>(
           "SELECT DISTINCT category AS v FROM atlas_assets WHERE category <> '' ORDER BY v ASC"
@@ -557,10 +595,16 @@ export class SqlDatabaseRepository implements DatabaseProvider {
     for (const r of kindRows) totalByKind[r.atlas_kind] = Number(r.cnt);
     const mirrorByStatus: Record<string, number> = {};
     for (const r of mirrorRows) mirrorByStatus[r.mirror_status] = Number(r.cnt);
+    const modelBySource: Record<string, number> = {};
+    for (const r of sourceRows) {
+      const key = (r.source_name || "RuiC-PoseAtlas").trim() || "RuiC-PoseAtlas";
+      modelBySource[key] = (modelBySource[key] ?? 0) + Number(r.cnt);
+    }
 
     return {
       totalByKind,
       mirrorByStatus,
+      modelBySource,
       facets: {
         categories: catRows.map((r) => r.v),
         hairs: hairRows.map((r) => r.v),
@@ -586,6 +630,163 @@ export class SqlDatabaseRepository implements DatabaseProvider {
        WHERE id = ?`,
       [status, storageThumbKey ?? null, storageFullKey ?? null, id]
     );
+  }
+
+  async deleteSocialAtlasAssets(ids: string[]): Promise<number> {
+    const clean = ids.map((s) => s.trim()).filter(Boolean);
+    if (clean.length === 0) return 0;
+    const placeholders = clean.map(() => "?").join(", ");
+    const res = await this.sql.execute(
+      `DELETE FROM atlas_assets
+       WHERE id IN (${placeholders})
+         AND LOWER(source_name) IN ('tiktok', 'facebook', 'instagram')`,
+      clean
+    );
+    return res.changes;
+  }
+
+  async upsertSocialVideos(
+    videos: Array<Omit<SocialVideoRecord, "createdAt">>
+  ): Promise<number> {
+    if (videos.length === 0) return 0;
+    const now = new Date().toISOString();
+    const chunkSize = 40;
+    for (let i = 0; i < videos.length; i += chunkSize) {
+      const slice = videos.slice(i, i + chunkSize);
+      const stmts = slice.map((v) => ({
+        sql: `INSERT INTO social_videos (
+          id, user_id, platform, external_code, title, author_handle, source_post_url,
+          remote_video_url, remote_thumb_url, mime_type, width, height, duration_seconds,
+          tags_json, raw_metadata_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          author_handle = excluded.author_handle,
+          source_post_url = excluded.source_post_url,
+          remote_video_url = excluded.remote_video_url,
+          remote_thumb_url = excluded.remote_thumb_url,
+          mime_type = excluded.mime_type,
+          width = excluded.width,
+          height = excluded.height,
+          duration_seconds = excluded.duration_seconds,
+          tags_json = excluded.tags_json,
+          raw_metadata_json = excluded.raw_metadata_json`,
+        params: [
+          v.id,
+          v.userId,
+          v.platform,
+          v.externalCode,
+          v.title,
+          v.authorHandle,
+          v.sourcePostUrl,
+          v.remoteVideoUrl,
+          v.remoteThumbUrl,
+          v.mimeType || "video/mp4",
+          v.width,
+          v.height,
+          v.durationSeconds,
+          JSON.stringify(v.tags ?? []),
+          JSON.stringify(v.rawMetadata ?? {}),
+          now,
+        ],
+      }));
+      await this.sql.executeBatch(stmts);
+    }
+    return videos.length;
+  }
+
+  async querySocialVideos(
+    filter: SocialVideoQueryFilter
+  ): Promise<PaginatedResult<SocialVideoRecord>> {
+    const page = Math.max(1, filter.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, filter.pageSize ?? 24));
+    const offset = (page - 1) * pageSize;
+
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (filter.userId) {
+      clauses.push("user_id = ?");
+      params.push(filter.userId);
+    }
+    if (filter.platform) {
+      clauses.push("platform = ?");
+      params.push(filter.platform);
+    }
+    if (filter.search && filter.search.trim()) {
+      const q = `%${filter.search.trim().toLowerCase()}%`;
+      clauses.push(
+        "(LOWER(title) LIKE ? OR LOWER(author_handle) LIKE ? OR LOWER(external_code) LIKE ? OR LOWER(source_post_url) LIKE ? OR LOWER(tags_json) LIKE ?)"
+      );
+      params.push(q, q, q, q, q);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const countRow = await this.sql.queryOne<{ total: number | string }>(
+      `SELECT COUNT(*) AS total FROM social_videos ${whereSql}`,
+      params
+    );
+    const rows = await this.sql.queryAll(
+      `SELECT * FROM social_videos ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+      [...params, pageSize, offset]
+    );
+
+    return {
+      items: rows.map(mapSocialVideo),
+      total: Number(countRow?.total ?? 0),
+      page,
+      pageSize,
+    };
+  }
+
+  async getSocialVideoById(
+    id: string,
+    userId?: string
+  ): Promise<SocialVideoRecord | null> {
+    const row = userId
+      ? await this.sql.queryOne(
+          "SELECT * FROM social_videos WHERE id = ? AND user_id = ?",
+          [id, userId]
+        )
+      : await this.sql.queryOne("SELECT * FROM social_videos WHERE id = ?", [id]);
+    return row ? mapSocialVideo(row) : null;
+  }
+
+  async getSocialVideoSummary(userId?: string): Promise<{
+    total: number;
+    byPlatform: Record<string, number>;
+  }> {
+    const rows = userId
+      ? await this.sql.queryAll<{ platform: string; cnt: number | string }>(
+          "SELECT platform, COUNT(*) AS cnt FROM social_videos WHERE user_id = ? GROUP BY platform",
+          [userId]
+        )
+      : await this.sql.queryAll<{ platform: string; cnt: number | string }>(
+          "SELECT platform, COUNT(*) AS cnt FROM social_videos GROUP BY platform"
+        );
+    const byPlatform: Record<string, number> = {
+      tiktok: 0,
+      facebook: 0,
+      instagram: 0,
+    };
+    let total = 0;
+    for (const r of rows) {
+      const n = Number(r.cnt ?? 0);
+      byPlatform[r.platform] = n;
+      total += n;
+    }
+    return { total, byPlatform };
+  }
+
+  async deleteSocialVideos(ids: string[], userId: string): Promise<number> {
+    const clean = ids.map((s) => s.trim()).filter(Boolean);
+    if (clean.length === 0) return 0;
+    const placeholders = clean.map(() => "?").join(", ");
+    const res = await this.sql.execute(
+      `DELETE FROM social_videos WHERE user_id = ? AND id IN (${placeholders})`,
+      [userId, ...clean]
+    );
+    return res.changes;
   }
 
   async createUserAsset(

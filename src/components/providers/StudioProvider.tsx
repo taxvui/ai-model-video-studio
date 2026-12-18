@@ -47,6 +47,7 @@ export interface StudioDraftState {
   preserveLogoText: boolean;
 
   // Video handoff state
+  videoMode?: "image2video" | "omni" | "motion_control" | "text2video" | "effects";
   videoFirstFrameAssetId?: string;
   videoFirstFrameUrl?: string | null;
   videoFirstFrameRatio?: string | null;
@@ -56,6 +57,14 @@ export interface StudioDraftState {
   videoDurationSeconds?: number;
   videoCameraControl?: string;
   videoVoiceover?: string;
+
+  // Motion Control social video handoff
+  motionSocialVideoId?: string;
+  motionVideoTitle?: string;
+  motionVideoPlatform?: "tiktok" | "facebook" | "instagram";
+  motionVideoStreamUrl?: string | null;
+  motionVideoThumbUrl?: string | null;
+  motionVideoDurationSeconds?: number | null;
 
   // Last completed job preview
   activePreviewJobId?: string;

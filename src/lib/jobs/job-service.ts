@@ -53,7 +53,12 @@ import type {
 } from "@/lib/providers/video/types";
 import { base64ToBytes, bytesToBase64, signPayloadToken } from "@/lib/security/crypto";
 import { logEvent } from "@/lib/security/logger";
-import { isAllowedGeminiDownloadUrl, ssrfSafeFetch } from "@/lib/security/ssrf";
+import {
+  isAllowedGeminiDownloadUrl,
+  isAllowedSocialMediaUrl,
+  SOCIAL_MEDIA_HOST_SUFFIXES,
+  ssrfSafeFetch,
+} from "@/lib/security/ssrf";
 import { readStreamToBytes, type StorageProvider } from "@/lib/storage/types";
 
 export interface JobReferenceInput {
@@ -90,10 +95,18 @@ export interface CreateVideoJobInput {
   prompt: string;
   negativePrompt?: string;
   firstFrameAssetId?: string;
+  /** Optional character reference (`atlas:...` or `asset:...`) for Motion Control / I2V without re-uploading */
+  characterReferenceRef?: string;
   middleFrameAssetIds?: string[];
   lastFrameAssetId?: string;
   secondImageAssetId?: string;
   allowSelfPairDualEffect?: boolean;
+  /** Scanned social video ID (`socvid:tiktok:...`) from `social_videos` for Motion Control */
+  motionSocialVideoId?: string;
+  /** Direct social/CDN video URL for Motion Control */
+  motionVideoUrl?: string;
+  characterOrientation?: "video" | "image";
+  keepOriginalSound?: boolean;
   omniReferRefs?: Array<{ ref: string; roleLabel?: string }>;
   effectScenes?: string[];
   combineEffectsWithModel?: boolean;
@@ -332,19 +345,46 @@ export class JobService {
       }
     }
 
+    const srcLower = (atlas.sourceName || "").trim().toLowerCase();
+    const isRemoteSocial = ["tiktok", "facebook", "instagram"].includes(srcLower);
+
     if (
       highRes.remoteFullUrl &&
-      (this.ctx.env.atlasDevRemoteFallback || this.ctx.env.appEnv !== "production")
+      (isRemoteSocial ||
+        this.ctx.env.atlasDevRemoteFallback ||
+        this.ctx.env.appEnv !== "production")
     ) {
-      const res = await ssrfSafeFetch(
-        highRes.remoteFullUrl,
-        {},
-        {
-          extraAllowedHosts: this.getAllowedExtraHosts(),
-          isDevelopment: this.ctx.env.appEnv === "development",
-          maxBytes: 25 * 1024 * 1024,
-        }
-      );
+      const socialHeaders: Record<string, string> = isRemoteSocial
+        ? {
+            "User-Agent":
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            Referer:
+              srcLower === "tiktok"
+                ? "https://www.tiktok.com/"
+                : srcLower === "instagram"
+                  ? "https://www.instagram.com/"
+                  : "https://www.facebook.com/",
+          }
+        : {};
+
+      const res = this.fetchImpl
+        ? await this.fetchImpl(highRes.remoteFullUrl, {
+            method: "GET",
+            headers: socialHeaders,
+          })
+        : await ssrfSafeFetch(
+            highRes.remoteFullUrl,
+            { headers: socialHeaders },
+            {
+              extraAllowedHosts: [
+                ...this.getAllowedExtraHosts(),
+                ...SOCIAL_MEDIA_HOST_SUFFIXES,
+              ],
+              isDevelopment: this.ctx.env.appEnv === "development",
+              maxBytes: 25 * 1024 * 1024,
+            }
+          );
       if (!res.ok) {
         throw new Error(
           `Failed to fetch high-resolution atlas reference (${res.status}) from ${highRes.remoteFullUrl}`
@@ -939,19 +979,24 @@ export class JobService {
     }
 
     let firstFrameAspectRatio: string | null = null;
+    const hasCharacterRef = Boolean(input.characterReferenceRef?.trim());
     const requiresFirstFrame =
       input.mode === "image2video" ||
       input.mode === "effects" ||
+      input.mode === "motion_control" ||
       (input.mode === "omni" &&
         !input.firstFrameAssetId &&
+        !hasCharacterRef &&
         !(input.omniReferRefs && input.omniReferRefs.length > 0));
 
-    if (requiresFirstFrame || input.firstFrameAssetId) {
+    if ((requiresFirstFrame && !hasCharacterRef) || input.firstFrameAssetId) {
       if (!input.firstFrameAssetId) {
         throw new Error(
-          input.mode === "effects"
-            ? "An input image (First Frame) is required for Kling Video Effects."
-            : "First frame image is required for this video mode."
+          input.mode === "motion_control"
+            ? "Vui lòng chọn 1 ảnh Nhân vật / Người mẫu tham chiếu để tạo chuyển động."
+            : input.mode === "effects"
+              ? "An input image (First Frame) is required for Kling Video Effects."
+              : "First frame image is required for this video mode."
         );
       }
       const frame = await this.db.getUserAssetById(input.firstFrameAssetId, input.userId);
@@ -964,6 +1009,53 @@ export class JobService {
       if (frame.width && frame.height) {
         const { formatClosestAspectRatio } = await import("@/lib/media/image-metadata");
         firstFrameAspectRatio = formatClosestAspectRatio(frame.width, frame.height) ?? null;
+      }
+    } else if (hasCharacterRef && input.characterReferenceRef) {
+      const charRef = input.characterReferenceRef.trim();
+      if (charRef.startsWith("atlas:")) {
+        const { atlasId } = parseAtlasReference(charRef);
+        const atlasItem = await this.db.getAtlasAssetById(atlasId);
+        if (!atlasItem) {
+          throw new Error(`Character reference not found in library: ${charRef}`);
+        }
+        if (atlasItem.width && atlasItem.height) {
+          const { formatClosestAspectRatio } = await import("@/lib/media/image-metadata");
+          firstFrameAspectRatio =
+            formatClosestAspectRatio(atlasItem.width, atlasItem.height) ?? null;
+        }
+      } else {
+        await this.assertUserOwnsAssetRefs(input.userId, [charRef]);
+      }
+    }
+
+    let resolvedMotionSocialVideoPlatform: string | null = null;
+    let hasMotionVideo = false;
+    if (input.mode === "motion_control") {
+      if (input.motionSocialVideoId?.trim()) {
+        const socialVid = await this.db.getSocialVideoById(
+          input.motionSocialVideoId.trim(),
+          input.userId
+        );
+        if (!socialVid) {
+          throw new Error("Selected reference motion video was not found in Social Video Library.");
+        }
+        resolvedMotionSocialVideoPlatform = socialVid.platform;
+        hasMotionVideo = true;
+      } else if (input.motionVideoUrl?.trim()) {
+        const rawMotionUrl = input.motionVideoUrl.trim();
+        if (!isAllowedSocialMediaUrl(rawMotionUrl)) {
+          // Also check general media allowlist (e.g. Kling/R2/Vercel Blob URLs)
+          const { validateSafeOutboundUrl } = await import("@/lib/security/ssrf");
+          validateSafeOutboundUrl(rawMotionUrl, {
+            extraAllowedHosts: [
+              ...this.getAllowedExtraHosts(),
+              ...SOCIAL_MEDIA_HOST_SUFFIXES,
+            ],
+            isDevelopment: this.ctx.env.appEnv === "development",
+            allowHttpInDev: this.ctx.env.appEnv === "development",
+          });
+        }
+        hasMotionVideo = true;
       }
     }
 
@@ -1010,6 +1102,8 @@ export class JobService {
       combineEffectsWithModel: input.combineEffectsWithModel,
       hasSecondImage: Boolean(input.secondImageAssetId || input.lastFrameAssetId),
       allowSelfPairDualEffect: Boolean(input.allowSelfPairDualEffect),
+      hasMotionVideo: input.mode === "motion_control" ? hasMotionVideo : undefined,
+      characterOrientation: input.characterOrientation,
     });
     if (!capCheck.ok) {
       throw new Error(capCheck.errors.join("; "));
@@ -1068,6 +1162,20 @@ export class JobService {
           ...(input.firstFrameAssetId
             ? [{ role: "first_frame", assetId: input.firstFrameAssetId }]
             : []),
+          ...(input.characterReferenceRef
+            ? [{ role: "character_reference", ref: input.characterReferenceRef }]
+            : []),
+          ...(input.motionSocialVideoId
+            ? [
+                {
+                  role: "motion_video",
+                  socialVideoId: input.motionSocialVideoId,
+                  platform: resolvedMotionSocialVideoPlatform,
+                },
+              ]
+            : input.motionVideoUrl
+              ? [{ role: "motion_video", url: input.motionVideoUrl }]
+              : []),
           ...((input.middleFrameAssetIds ?? []).map((id) => ({
             role: "middle_frame",
             assetId: id,
@@ -1087,6 +1195,11 @@ export class JobService {
           mode: input.mode,
           durationSeconds: plannedTotalSecondsPerVideo,
           firstFrameAssetId: input.firstFrameAssetId ?? null,
+          characterReferenceRef: input.characterReferenceRef ?? null,
+          motionSocialVideoId: input.motionSocialVideoId ?? null,
+          motionVideoUrl: input.motionVideoUrl ?? null,
+          characterOrientation: input.characterOrientation ?? "video",
+          keepOriginalSound: input.keepOriginalSound !== false,
           middleFrameAssetIds: input.middleFrameAssetIds ?? [],
           lastFrameAssetId: input.lastFrameAssetId ?? null,
           secondImageAssetId: input.secondImageAssetId ?? null,
@@ -1171,10 +1284,38 @@ export class JobService {
     if (!refOrAssetId) return undefined;
     if (refOrAssetId.startsWith("atlas:") || refOrAssetId.startsWith("asset:")) {
       const loaded = await this.resolveReferenceBytes(userId, refOrAssetId);
-      const supportedMimes = forGeminiProvider
-        ? ["image/png", "image/jpeg", "image/webp"]
-        : ["image/png", "image/jpeg"];
+      const supportedMimes = ["image/png", "image/jpeg", "image/webp"];
       if (supportedMimes.includes(loaded.mimeType)) {
+        if (
+          !forGeminiProvider &&
+          loaded.mimeType === "image/webp" &&
+          refOrAssetId.startsWith("atlas:") &&
+          /^https:\/\//i.test(loaded.resolvedSource)
+        ) {
+          const { atlasId } = parseAtlasReference(refOrAssetId);
+          const atlasItem = await this.db.getAtlasAssetById(atlasId);
+          const isSocial = ["tiktok", "facebook", "instagram"].includes(
+            (atlasItem?.sourceName ?? "").trim().toLowerCase()
+          );
+          if (
+            isSocial &&
+            this.ctx.env.appUrl.startsWith("https://") &&
+            !this.ctx.env.appUrl.includes("localhost")
+          ) {
+            const streamToken = await signPayloadToken(
+              {
+                purpose: "social_media_stream",
+                atlasId,
+                kind: "atlas",
+                userId,
+                exp: Math.floor(Date.now() / 1000) + 3600,
+              },
+              this.ctx.env.authSecret
+            );
+            return `${this.ctx.env.appUrl}/api/social/stream?token=${encodeURIComponent(streamToken)}`;
+          }
+          return loaded.resolvedSource;
+        }
         const b64 = bytesToBase64(loaded.bytes);
         return forGeminiProvider
           ? `data:${loaded.mimeType};base64,${b64}`
@@ -1207,7 +1348,12 @@ export class JobService {
     if (job.options.firstFrameAssetId) {
       const firstId = String(job.options.firstFrameAssetId);
       const firstAsset = await this.db.getUserAssetById(firstId, job.userId);
-      if (!firstAsset && fallbackMode !== "text2video" && fallbackMode !== "omni") {
+      if (
+        !firstAsset &&
+        !job.options.characterReferenceRef &&
+        fallbackMode !== "text2video" &&
+        fallbackMode !== "omni"
+      ) {
         throw new Error("First frame asset missing during validation.");
       }
       if (firstAsset) {
@@ -1216,6 +1362,51 @@ export class JobService {
           firstAsset.mimeType,
           isGeminiVideo
         );
+      }
+    }
+    if (!firstFrameUrl && job.options.characterReferenceRef) {
+      firstFrameUrl = await this.resolveRefOrAssetForKling(
+        job.userId,
+        String(job.options.characterReferenceRef),
+        isGeminiVideo
+      );
+      if (!firstFrameUrl && fallbackMode === "motion_control") {
+        throw new Error("Failed to resolve selected character reference image.");
+      }
+    }
+
+    let motionVideoUrl: string | undefined;
+    let motionVideoPlatform: "tiktok" | "facebook" | "instagram" | undefined;
+
+    if (fallbackMode === "motion_control") {
+      if (job.options.motionSocialVideoId) {
+        const vidId = String(job.options.motionSocialVideoId);
+        const socialVid = await this.db.getSocialVideoById(vidId, job.userId);
+        if (!socialVid) {
+          throw new Error("Selected social motion video was not found.");
+        }
+        motionVideoPlatform = socialVid.platform;
+        if (
+          !isGeminiVideo &&
+          this.ctx.env.appUrl.startsWith("https://") &&
+          !this.ctx.env.appUrl.includes("localhost")
+        ) {
+          const streamToken = await signPayloadToken(
+            {
+              purpose: "social_media_stream",
+              videoId: socialVid.id,
+              userId: job.userId,
+              kind: "video",
+              exp: Math.floor(Date.now() / 1000) + 3600,
+            },
+            this.ctx.env.authSecret
+          );
+          motionVideoUrl = `${this.ctx.env.appUrl}/api/social/stream?token=${encodeURIComponent(streamToken)}`;
+        } else {
+          motionVideoUrl = socialVid.remoteVideoUrl;
+        }
+      } else if (job.options.motionVideoUrl) {
+        motionVideoUrl = String(job.options.motionVideoUrl).trim();
       }
     }
 
@@ -1302,6 +1493,8 @@ export class JobService {
     return {
       fallbackMode,
       firstFrameUrl,
+      motionVideoUrl,
+      motionVideoPlatform,
       middleFrameUrls,
       lastFrameUrl,
       secondImageUrl,
@@ -1396,6 +1589,11 @@ export class JobService {
           allowSelfPairDualEffect: Boolean(job.options.allowSelfPairDualEffect),
           referImageUrls: ctxMedia.referImageUrls,
           effectScene: seg.effectScene,
+          motionVideoUrl: ctxMedia.motionVideoUrl,
+          motionVideoPlatform: ctxMedia.motionVideoPlatform,
+          characterOrientation:
+            job.options.characterOrientation === "image" ? "image" : "video",
+          keepOriginalSound: job.options.keepOriginalSound !== false,
           aspectRatio: job.aspectRatio as VideoAspectRatio,
           resolution: job.requestedResolution as VideoResolution,
           dynamicRange: job.options.dynamicRange === "hdr" ? "hdr" : "sdr",

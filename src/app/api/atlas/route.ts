@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { apiError, withAuth } from "@/lib/api/http";
+import { apiError, parseJsonBody, withAuth } from "@/lib/api/http";
 import type { AtlasKind, AtlasMirrorStatus } from "@/lib/db/types";
 import { normalizeAtlasRemoteUrl } from "@/lib/media/atlas-urls";
 
+const SOCIAL_SOURCES = new Set(["tiktok", "facebook", "instagram"]);
+
 const QuerySchema = z.object({
   kind: z.enum(["face", "model", "outfit", "pose"]).optional(),
+  sourceName: z.string().max(40).optional(),
   search: z.string().max(120).optional(),
   category: z.string().max(80).optional(),
   hairKey: z.string().max(40).optional(),
@@ -21,6 +24,10 @@ const QuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(60).default(24),
 });
 
+const DeleteSocialAtlasSchema = z.object({
+  ids: z.array(z.string().min(1).max(200)).min(1).max(100),
+});
+
 export async function GET(req: Request) {
   const authRes = await withAuth(req);
   if (!authRes.ok) return authRes.response;
@@ -29,6 +36,7 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const parsed = QuerySchema.safeParse({
     kind: url.searchParams.get("kind") ?? undefined,
+    sourceName: url.searchParams.get("sourceName") ?? undefined,
     search: url.searchParams.get("search") ?? undefined,
     category: url.searchParams.get("category") ?? undefined,
     hairKey: url.searchParams.get("hairKey") ?? undefined,
@@ -59,19 +67,23 @@ export async function GET(req: Request) {
     result.items.map(async (item) => {
       const normalizedRemoteThumb = normalizeAtlasRemoteUrl(item.remoteThumbUrl);
       const normalizedRemoteFull = normalizeAtlasRemoteUrl(item.remoteFullUrl);
+      const isRemoteSocial = SOCIAL_SOURCES.has(
+        (item.sourceName || "").trim().toLowerCase()
+      );
+      const allowRemotePreview = isRemoteSocial || ctx.env.atlasDevRemoteFallback;
 
       let thumbUrl: string | null = null;
       let fullUrl: string | null = null;
 
       if (item.storageThumbKey) {
         thumbUrl = await storage.getSignedReadUrl(item.storageThumbKey, 3600);
-      } else if (normalizedRemoteThumb && ctx.env.atlasDevRemoteFallback) {
+      } else if (normalizedRemoteThumb && allowRemotePreview) {
         thumbUrl = `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=thumb`;
       }
 
       if (item.storageFullKey) {
         fullUrl = await storage.getSignedReadUrl(item.storageFullKey, 3600);
-      } else if (normalizedRemoteFull && ctx.env.atlasDevRemoteFallback) {
+      } else if (normalizedRemoteFull && allowRemotePreview) {
         fullUrl = `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=full`;
       }
 
@@ -90,10 +102,10 @@ export async function GET(req: Request) {
             thumb: angleThumb ?? a.thumb,
             full: angleFull ?? a.full,
             highResInputUrl: angleFull,
-            previewThumbUrl: ctx.env.atlasDevRemoteFallback
+            previewThumbUrl: allowRemotePreview
               ? `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=thumb&angle=${encodeURIComponent(a.angle)}`
               : thumbUrl,
-            previewFullUrl: ctx.env.atlasDevRemoteFallback
+            previewFullUrl: allowRemotePreview
               ? `/api/atlas/preview?id=${encodeURIComponent(item.id)}&variant=full&angle=${encodeURIComponent(a.angle)}`
               : fullUrl,
           };
@@ -107,4 +119,16 @@ export async function GET(req: Request) {
     items,
     summary,
   });
+}
+
+export async function DELETE(req: Request) {
+  const authRes = await withAuth(req);
+  if (!authRes.ok) return authRes.response;
+  const { db } = authRes.value;
+
+  const parsed = await parseJsonBody(req, DeleteSocialAtlasSchema);
+  if (!parsed.ok) return parsed.response;
+
+  const deleted = await db.deleteSocialAtlasAssets(parsed.data.ids);
+  return NextResponse.json({ ok: true, deleted });
 }

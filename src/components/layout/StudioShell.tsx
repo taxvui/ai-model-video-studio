@@ -223,13 +223,29 @@ export function StudioShell({
       <div className="space-y-2.5 text-xs">
         <div className="rounded-xl bg-[var(--bg-elevated)] p-3">
           <div className="flex items-center justify-between font-medium">
-            <span>{locale === "vi" ? "Khuôn mặt" : "Face Ref"}</span>
+            <span>{locale === "vi" ? "Nhân vật / Khuôn mặt" : "Character / Face"}</span>
             {draft.identityLock && <Lock className="h-3 w-3 text-emerald-400" />}
           </div>
           <p className="mt-1 truncate text-[var(--text-secondary)]">
-            {draft.faceRef?.label || (locale === "vi" ? "Chưa chọn" : "None selected")}
+            {draft.faceRef?.label ||
+              draft.modelRef?.label ||
+              (locale === "vi" ? "Chưa chọn" : "None selected")}
           </p>
         </div>
+
+        {draft.motionVideoTitle && (
+          <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3">
+            <div className="flex items-center justify-between font-medium text-indigo-300">
+              <span>{locale === "vi" ? "Video mẫu chuyển động" : "Motion Video"}</span>
+              <span className="text-[10px] font-bold uppercase">
+                {draft.motionVideoPlatform || "SOCIAL"}
+              </span>
+            </div>
+            <p className="mt-1 truncate text-[var(--text-secondary)]">
+              {draft.motionVideoTitle}
+            </p>
+          </div>
+        )}
 
         <div className="rounded-xl bg-[var(--bg-elevated)] p-3">
           <div className="flex items-center justify-between font-medium">

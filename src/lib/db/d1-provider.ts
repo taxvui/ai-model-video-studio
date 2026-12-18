@@ -1,5 +1,8 @@
 import type { SqlExecutor, SqlRunResult } from "./sql-dialect";
-import { SQLITE_INITIAL_SCHEMA_STATEMENTS } from "./sqlite-schema";
+import {
+  SQLITE_INITIAL_SCHEMA_STATEMENTS,
+  SQLITE_SOCIAL_VIDEOS_SCHEMA_STATEMENTS,
+} from "./sqlite-schema";
 import { SqlDatabaseRepository } from "./repository";
 import type { DatabaseProvider } from "./types";
 
@@ -30,6 +33,18 @@ function ensureD1Schema(db: D1DatabaseLike): Promise<void> {
     if (!check?.name) {
       const stmts = SQLITE_INITIAL_SCHEMA_STATEMENTS.map((ddl) => db.prepare(ddl));
       await db.batch(stmts);
+    } else {
+      const socialCheck = await db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'social_videos'"
+        )
+        .first<{ name?: string }>();
+      if (!socialCheck?.name) {
+        const stmts = SQLITE_SOCIAL_VIDEOS_SCHEMA_STATEMENTS.map((ddl) =>
+          db.prepare(ddl)
+        );
+        await db.batch(stmts);
+      }
     }
   })().catch((err) => {
     initializedD1Instances.delete(db);

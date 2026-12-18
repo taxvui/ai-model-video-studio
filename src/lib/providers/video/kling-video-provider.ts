@@ -32,6 +32,7 @@ export type KlingCloudHistorySource =
   | "v1_image2video"
   | "v1_text2video"
   | "v1_effects"
+  | "v1_motion_control"
   | "v1_omni_video"
   | "v1_multi_elements"
   | "v1_lip_sync"
@@ -113,6 +114,12 @@ const V1_HISTORY_ENDPOINTS: Array<{
     source: "v1_effects",
     label: `Video Effects (${getKlingEffectsCatalogStats().activeCount} mẫu)`,
     path: "/v1/videos/effects",
+    defaultKind: "video",
+  },
+  {
+    source: "v1_motion_control",
+    label: "Motion Control",
+    path: "/v1/videos/motion-control",
     defaultKind: "video",
   },
   {
@@ -476,6 +483,55 @@ export class KlingVideoProvider implements VideoProvider {
       ? req.resolution
       : cap.supportedResolutions[cap.supportedResolutions.length - 1];
 
+    // Dedicated Motion Control endpoint: POST /motion-control/{slug}
+    if (req.mode === "motion_control") {
+      if (!req.firstFrameUrl) {
+        throw new Error(
+          "Character reference image (firstFrameUrl) is required for Motion Control mode."
+        );
+      }
+      if (!req.motionVideoUrl?.trim()) {
+        throw new Error(
+          "Reference motion video URL (motionVideoUrl) is required for Motion Control mode."
+        );
+      }
+      const mcOptions: Record<string, unknown> = {
+        watermark_info: { enabled: false },
+      };
+      if (req.callbackUrl) {
+        mcOptions.callback_url = req.callbackUrl;
+      }
+      const orientation = req.characterOrientation === "image" ? "image" : "video";
+      const keepSound = req.keepOriginalSound === false ? "no" : "yes";
+      const mcResolution = safeResolution === "4k" ? "1080p" : safeResolution;
+      const mcPrompt =
+        composeFinalPrompt(req, safeDuration) ||
+        "Preserve the character's exact facial identity and outfit from the reference image while performing the exact choreography and movements of the reference video.";
+
+      return {
+        endpointPath: `/motion-control/${slug}`,
+        body: {
+          contents: [
+            { type: "prompt", text: mcPrompt },
+            {
+              type: "image",
+              url: stripImageDataUriPrefix(req.firstFrameUrl),
+            },
+            {
+              type: "video",
+              url: req.motionVideoUrl.trim(),
+            },
+          ],
+          settings: {
+            resolution: mcResolution,
+            character_orientation: orientation,
+            keep_original_sound: keepSound,
+          },
+          options: mcOptions,
+        },
+      };
+    }
+
     // Never silently hijack image2video or text2video into /omni-video/* unless explicitly in omni mode or an Omni-only model
     const useOmniEndpoint =
       req.mode === "omni" ||
@@ -715,6 +771,47 @@ export class KlingVideoProvider implements VideoProvider {
   }
 
   /**
+   * Builds official Kling Motion Control v1 payload:
+   * POST /v1/videos/motion-control
+   */
+  buildMotionControlPayload(req: SubmitVideoTaskRequest): Record<string, unknown> {
+    if (!req.firstFrameUrl) {
+      throw new Error(
+        "Character reference image (firstFrameUrl) is required for Motion Control mode."
+      );
+    }
+    if (!req.motionVideoUrl?.trim()) {
+      throw new Error(
+        "Reference motion video URL (motionVideoUrl) is required for Motion Control mode."
+      );
+    }
+    const cap = getVideoModelCapability(req.model);
+    const resolvedMode =
+      req.qualityMode ??
+      cap.legacyImpliedMode ??
+      (req.resolution === "720p" || req.resolution === "480p" ? "std" : "pro");
+    const orientation = req.characterOrientation === "image" ? "image" : "video";
+    const keepSound = req.keepOriginalSound === false ? "no" : "yes";
+    const promptText =
+      req.prompt.trim().slice(0, 2500) ||
+      "Transfer the exact motion, posture, and choreography from the reference video onto the character in the reference image while preserving facial identity and outfit.";
+
+    const body: Record<string, unknown> = {
+      model_name: cap.legacyModelName || "kling-v3",
+      prompt: promptText,
+      image_url: stripImageDataUriPrefix(req.firstFrameUrl),
+      video_url: req.motionVideoUrl.trim(),
+      character_orientation: orientation,
+      mode: resolvedMode,
+      keep_original_sound: keepSound,
+    };
+    if (req.callbackUrl) {
+      body.callback_url = req.callbackUrl;
+    }
+    return body;
+  }
+
+  /**
    * Builds legacy v1 payload for POST /v1/videos/image2video & /v1/videos/text2video
    * (used for legacy v2.6 presets, ak:sk credentials, and backward-compatibility fallback).
    */
@@ -899,6 +996,70 @@ export class KlingVideoProvider implements VideoProvider {
     const preferModern =
       cap.apiProtocol === "modern" && !this.isLegacyAkSkCredential();
 
+    // 1b. Kling Motion Control (POST /motion-control/{slug} with seamless 404/405 fallback to POST /v1/videos/motion-control)
+    if (req.mode === "motion_control") {
+      if (preferModern) {
+        const { endpointPath, body } = this.buildModernPayload(req);
+        logEvent("info", "kling.submit_request", {
+          protocol: "modern_motion_control",
+          endpointPath,
+          model: req.model,
+          characterOrientation: req.characterOrientation ?? "video",
+        });
+        const { res, json } = await this.postJson(token, endpointPath, body);
+        if (res.ok && (!json.code || json.code === 0)) {
+          const modernId =
+            json.data?.id ?? json.data?.task_id ?? json.id ?? json.task_id;
+          if (!modernId) {
+            throw new Error("Kling Motion Control API did not return a task id.");
+          }
+          return {
+            taskId: `v4:${modernId}`,
+            rawStatus: json.data?.status ?? json.data?.task_status ?? "submitted",
+          };
+        }
+        if (res.status !== 404 && res.status !== 405) {
+          const classified = classifyKlingApiError(
+            res.status,
+            json.code,
+            json.message || "Motion Control request rejected",
+            "Kling Motion Control submit error"
+          );
+          throw new Error(classified.message);
+        }
+      }
+
+      const mcPayload = this.buildMotionControlPayload(req);
+      logEvent("info", "kling.submit_request", {
+        protocol: "v1_motion_control",
+        endpointPath: "/v1/videos/motion-control",
+        model: req.model,
+        characterOrientation: mcPayload.character_orientation ?? "video",
+      });
+      const { res, json } = await this.postJson(
+        token,
+        "/v1/videos/motion-control",
+        mcPayload
+      );
+      if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
+        const classified = classifyKlingApiError(
+          res.status,
+          json.code,
+          json.message || "Motion Control request rejected",
+          "Kling Motion Control submit error"
+        );
+        throw new Error(classified.message);
+      }
+      const mcId = json.data?.task_id ?? json.task_id ?? json.data?.id;
+      if (!mcId) {
+        throw new Error("Kling Motion Control API did not return a task_id.");
+      }
+      return {
+        taskId: `mc:${mcId}`,
+        rawStatus: json.data?.task_status ?? json.data?.status ?? "submitted",
+      };
+    }
+
     // 2. Modern Path-Versioned Protocol (/image-to-video/kling-4.0, /image-to-video/kling-4.5-preview, /omni-video/kling-4.0, etc.)
     if (preferModern) {
       const { endpointPath, body } = this.buildModernPayload(req);
@@ -1060,6 +1221,36 @@ export class KlingVideoProvider implements VideoProvider {
           typeof json.code === "number" ? json.code : undefined,
           typeof json.message === "string" ? json.message : "Unknown error",
           "Kling effects status query failed"
+        );
+        throw new Error(classified.message);
+      }
+
+      const extracted = this.extractLegacyTaskResult(rawId, json);
+      return { ...extracted, taskId };
+    }
+
+    // 2b. Motion Control Query: GET /v1/videos/motion-control/{id}
+    if (taskId.startsWith("mc:") || mode === "motion_control") {
+      const rawId = taskId.startsWith("mc:") ? taskId.slice(3) : taskId;
+      const res = await this.fetchImpl(
+        `${this.baseUrl}/v1/videos/motion-control/${encodeURIComponent(rawId)}`,
+        {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          signal: AbortSignal.timeout(20_000),
+        }
+      );
+
+      const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok || (typeof json.code === "number" && json.code !== 0)) {
+        const classified = classifyKlingApiError(
+          res.status,
+          typeof json.code === "number" ? json.code : undefined,
+          typeof json.message === "string" ? json.message : "Unknown error",
+          "Kling Motion Control status query failed"
         );
         throw new Error(classified.message);
       }

@@ -11,7 +11,12 @@ export type ImageResolution = "Auto" | "1K" | "2K" | "4K" | "8K";
 export type VideoAspectRatio = "9:16" | "16:9" | "1:1" | "4:3" | "3:4" | "21:9";
 export type VideoResolution = "480p" | "720p" | "1080p" | "4k";
 export type VideoDuration = number; // Supports 3..60 seconds (single-pass up to 45s + multi-segment sequence up to 60s)
-export type VideoMode = "image2video" | "omni" | "text2video" | "effects";
+export type VideoMode =
+  | "image2video"
+  | "omni"
+  | "motion_control"
+  | "text2video"
+  | "effects";
 
 export const MAX_TOTAL_VIDEO_DURATION_SECONDS = 60;
 export const KLING_EFFECT_CLIP_DURATION_SECONDS = 5;
@@ -532,7 +537,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     apiProtocol: "modern",
     modernSlug: "kling-4.5-preview",
     legacyModelName: "kling-v3",
-    supportedModes: ["image2video", "text2video", "effects"],
+    supportedModes: ["image2video", "motion_control", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["480p", "1080p"],
@@ -560,7 +565,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     apiProtocol: "modern",
     modernSlug: "kling-4.0",
     legacyModelName: "kling-v3",
-    supportedModes: ["image2video", "omni", "text2video", "effects"],
+    supportedModes: ["image2video", "omni", "motion_control", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p", "1080p", "4k"],
@@ -588,7 +593,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     apiProtocol: "modern",
     modernSlug: "kling-4.0-flash",
     legacyModelName: "kling-v3",
-    supportedModes: ["image2video", "omni", "text2video", "effects"],
+    supportedModes: ["image2video", "omni", "motion_control", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p"],
@@ -618,7 +623,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     apiProtocol: "modern",
     modernSlug: "kling-3.0",
     legacyModelName: "kling-v3",
-    supportedModes: ["image2video", "text2video", "effects"],
+    supportedModes: ["image2video", "motion_control", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p", "1080p", "4k"],
@@ -665,7 +670,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     apiProtocol: "modern",
     modernSlug: "kling-3.0-omni",
     legacyModelName: "kling-v3",
-    supportedModes: ["omni", "image2video", "text2video", "effects"],
+    supportedModes: ["omni", "image2video", "motion_control", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: false,
     supportedResolutions: ["720p", "1080p", "4k"],
@@ -695,7 +700,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     apiProtocol: "modern",
     modernSlug: "kling-3.0-turbo",
     legacyModelName: "kling-v3",
-    supportedModes: ["image2video", "text2video", "effects"],
+    supportedModes: ["image2video", "motion_control", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p", "1080p"],
@@ -725,7 +730,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     apiProtocol: "modern",
     modernSlug: "kling-o1",
     legacyModelName: "kling-v2-6",
-    supportedModes: ["omni", "image2video", "effects"],
+    supportedModes: ["omni", "image2video", "motion_control", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: false,
     supportedResolutions: ["720p", "1080p"],
@@ -756,7 +761,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     modernSlug: "kling-2.6",
     legacyModelName: "kling-v2-6",
     legacyImpliedMode: "pro",
-    supportedModes: ["image2video", "text2video", "effects"],
+    supportedModes: ["image2video", "motion_control", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p", "1080p"],
@@ -830,7 +835,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     modernSlug: "kling-2.6",
     legacyModelName: "kling-v2-6",
     legacyImpliedMode: "std",
-    supportedModes: ["image2video", "text2video", "effects"],
+    supportedModes: ["image2video", "motion_control", "text2video", "effects"],
     supportedAspectRatios: ["9:16", "16:9", "1:1"],
     firstFrameLocksAspectRatioOnI2V: true,
     supportedResolutions: ["720p"],
@@ -866,7 +871,7 @@ export const VIDEO_MODEL_CAPABILITIES: Record<string, VideoModelCapability> = {
     displayName: "Gemini Omni 1.2 Flash (Native 15s · 4K · Audio · Multi-Ref)",
     provider: "gemini",
     apiProtocol: "gemini_interactions",
-    supportedModes: ["image2video", "omni", "text2video"],
+    supportedModes: ["image2video", "omni", "motion_control", "text2video"],
     supportedAspectRatios: ["9:16", "16:9"],
     firstFrameLocksAspectRatioOnI2V: false,
     supportedResolutions: ["720p", "1080p", "4k"],
@@ -1066,6 +1071,12 @@ export function clampTotalVideoDuration(
     );
   }
 
+  if (mode === "motion_control") {
+    const cap = getVideoModelCapability(modelId);
+    const maxMotionDur = cap.provider === "gemini" ? 15 : 30;
+    return Math.max(3, Math.min(maxMotionDur, numeric));
+  }
+
   const cap = getVideoModelCapability(modelId);
   const bounded = Math.max(
     cap.minSinglePassDuration,
@@ -1211,6 +1222,26 @@ export function planVideoSequenceSegments(params: {
       segmentIndex: idx,
       totalSegments: rawSegments.length,
     }));
+  }
+
+  // 1b. Motion Control Mode: 1 unified motion-transfer pass driven by the reference social video
+  if (params.mode === "motion_control") {
+    const maxMotionDur = cap.provider === "gemini" ? 15 : 30;
+    const dur = Math.max(
+      3,
+      Math.min(maxMotionDur, Math.round(params.totalDurationSeconds || 10))
+    );
+    return [
+      {
+        segmentIndex: 0,
+        totalSegments: 1,
+        segmentKind: "model_generation",
+        mode: "motion_control",
+        durationSeconds: dur,
+        promptSuffix: "",
+        label: `Motion Control · ${cap.displayName.split("(")[0].trim()} (${dur}s)`,
+      },
+    ];
   }
 
   // 2. Optional Combined Effect Templates (Intro/Transition hooks) + Model/Omni Video Acts up to 60s
@@ -1500,6 +1531,8 @@ export function validateVideoJobCapabilities(params: {
   combineEffectsWithModel?: boolean;
   hasSecondImage?: boolean;
   allowSelfPairDualEffect?: boolean;
+  hasMotionVideo?: boolean;
+  characterOrientation?: "video" | "image";
 }): { ok: boolean; errors: string[]; warnings: string[]; plan: VerifiedVideoRenderPlan } {
   const cap = getVideoModelCapability(params.model);
   const maxSubtasksLimit = params.maxSubtasksLimit ?? MAX_VIDEO_SUBTASKS_PER_JOB;
@@ -1595,7 +1628,27 @@ export function validateVideoJobCapabilities(params: {
   }
 
   if (!cap.supportedModes.includes(params.mode)) {
-    errors.push(`Mode ${params.mode} is not supported by ${cap.id}`);
+    errors.push(
+      params.mode === "motion_control"
+        ? `Motion Control (tạo chuyển động theo video mẫu) không hỗ trợ trên model '${cap.id}'. Hãy chọn Kling 4.0 / 3.0 hoặc Gemini Omni 1.2 Flash.`
+        : `Mode ${params.mode} is not supported by ${cap.id}`
+    );
+  }
+  if (params.mode === "motion_control") {
+    if (params.hasMotionVideo === false) {
+      errors.push(
+        "Chế độ Tạo chuyển động theo Video mẫu (Motion Control) yêu cầu chọn 1 video mẫu từ thư viện TikTok/Facebook/Instagram hoặc nhập link video mẫu."
+      );
+    }
+    if (
+      cap.provider === "kling" &&
+      params.characterOrientation === "image" &&
+      params.durationSeconds > 10
+    ) {
+      warnings.push(
+        "Kling Motion Control với hướng nhân vật 'Theo ảnh tham chiếu (image)' giới hạn tối đa 10 giây (chọn 'Theo video mẫu (video)' để hỗ trợ tới 30 giây)."
+      );
+    }
   }
   if (!cap.supportedAspectRatios.includes(params.aspectRatio)) {
     errors.push(

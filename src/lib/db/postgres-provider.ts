@@ -1,4 +1,7 @@
-import { POSTGRES_INITIAL_SCHEMA_STATEMENTS } from "./postgres-schema";
+import {
+  POSTGRES_INITIAL_SCHEMA_STATEMENTS,
+  POSTGRES_SOCIAL_VIDEOS_SCHEMA_STATEMENTS,
+} from "./postgres-schema";
 import { convertPlaceholdersToPostgres, type SqlExecutor, type SqlRunResult } from "./sql-dialect";
 import { SqlDatabaseRepository } from "./repository";
 import type { DatabaseProvider } from "./types";
@@ -137,7 +140,8 @@ export async function ensurePostgresSchemaInitialized(
          to_regclass('public.users') AS users_tbl,
          to_regclass('public.atlas_assets') AS atlas_tbl,
          to_regclass('public.generation_job_items') AS items_tbl,
-         to_regclass('public.rate_limit_buckets') AS rl_tbl`
+         to_regclass('public.rate_limit_buckets') AS rl_tbl,
+         to_regclass('public.social_videos') AS social_tbl`
     );
     const row = (probe.rows?.[0] ?? {}) as Record<string, unknown>;
     const hasCoreSchema = Boolean(
@@ -146,6 +150,10 @@ export async function ensurePostgresSchemaInitialized(
 
     if (!hasCoreSchema) {
       for (const ddl of POSTGRES_INITIAL_SCHEMA_STATEMENTS) {
+        await pool.query(ddl);
+      }
+    } else if (!row.social_tbl) {
+      for (const ddl of POSTGRES_SOCIAL_VIDEOS_SCHEMA_STATEMENTS) {
         await pool.query(ddl);
       }
     }

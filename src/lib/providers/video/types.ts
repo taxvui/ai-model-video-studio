@@ -27,6 +27,14 @@ export interface SubmitVideoTaskRequest {
   secondImageUrl?: string;
   /** Explicit opt-in to mirror firstFrameUrl into both slots of a dual-image effect when secondImageUrl is omitted */
   allowSelfPairDualEffect?: boolean;
+  /** Driving reference motion video URL for mode === "motion_control" */
+  motionVideoUrl?: string;
+  /** Upstream platform hint ("tiktok" | "facebook" | "instagram") for Referer headers when fetching in memory */
+  motionVideoPlatform?: "tiktok" | "facebook" | "instagram";
+  /** Spatial orientation alignment in Motion Control: "video" (up to 30s, default) or "image" (up to 10s) */
+  characterOrientation?: "video" | "image";
+  /** Whether to retain original sound from the reference motion video (default true) */
+  keepOriginalSound?: boolean;
   aspectRatio: VideoAspectRatio;
   resolution: VideoResolution;
   dynamicRange?: "sdr" | "hdr";

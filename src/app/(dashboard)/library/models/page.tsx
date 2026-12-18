@@ -5,6 +5,7 @@ import { Check, Lock, Plus, Trash2, Unlock } from "lucide-react";
 import { ReferenceCompareSlider } from "@/components/characters/ReferenceCompareSlider";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { AtlasBrowser } from "@/components/library/AtlasBrowser";
+import { SocialMediaScannerAndVideoLibrary } from "@/components/library/SocialMediaScannerAndVideoLibrary";
 import { useStudio } from "@/components/providers/StudioProvider";
 import { readApiJson } from "@/lib/client/upload-asset";
 
@@ -44,6 +45,7 @@ export default function ModelsLibraryPage() {
   const [newHairColor, setNewHairColor] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [creating, setCreating] = useState(false);
+  const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
 
   const loadProfiles = useCallback(async () => {
     setLoadingProfiles(true);
@@ -64,13 +66,15 @@ export default function ModelsLibraryPage() {
 
   async function handleCreateFromDraft(e: React.FormEvent) {
     e.preventDefault();
-    if (!draft.faceRef) {
+    const primaryFaceRef = draft.faceRef?.ref || draft.modelRef?.ref;
+    const fallbackLabel = draft.faceRef?.label || draft.modelRef?.label || "Model";
+    if (!primaryFaceRef) {
       pushToast({
         kind: "error",
         title:
           locale === "vi"
-            ? "Vui lòng chọn 1 khuôn mặt trước"
-            : "Please select a face reference first",
+            ? "Vui lòng chọn 1 khuôn mặt hoặc người mẫu trước"
+            : "Please select a face or model reference first",
       });
       return;
     }
@@ -80,8 +84,8 @@ export default function ModelsLibraryPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: newName || draft.faceRef.label,
-          primaryFaceRef: draft.faceRef.ref,
+          name: newName || fallbackLabel,
+          primaryFaceRef,
           fullBodyRef: draft.modelRef?.ref ?? null,
           defaultOutfitRef: draft.outfitRefs[0]?.ref ?? null,
           hairStyle: newHairStyle,
@@ -362,13 +366,24 @@ export default function ModelsLibraryPage() {
           )}
         </section>
 
-        {/* Styling Models Catalog */}
+        {/* Batch Social Scanner (TikTok / Facebook / Instagram) & Social Motion Video Library */}
+        <SocialMediaScannerAndVideoLibrary
+          onImagesImported={() => setCatalogRefreshKey((k) => k + 1)}
+        />
+
+        {/* Styling Models Catalog (Divided by Source: All / RuiC-PoseAtlas / TikTok / Facebook / Instagram) */}
         <AtlasBrowser
           kind="model"
-          titleVi="Thư viện người mẫu & Phong cách (Styling Models)"
-          titleEn="Model & Styling Library"
-          subtitleVi="Chọn ảnh người mẫu styling hoặc tải ảnh người mẫu toàn thân riêng."
-          subtitleEn="Choose styling model references or upload custom full-body model images."
+          refreshKey={catalogRefreshKey}
+          titleVi="Thư viện người mẫu theo Nguồn (PoseAtlas · TikTok · Facebook · Instagram)"
+          titleEn="Model Library by Source (PoseAtlas · TikTok · Facebook · Instagram)"
+          subtitleVi="Chọn ảnh người mẫu từ RuiC-PoseAtlas hoặc các ảnh người mẫu HD đã quét từ TikTok, Facebook, Instagram để tạo ảnh & chuyển động video."
+          subtitleEn="Choose model references from RuiC-PoseAtlas or HD model images scanned from TikTok, Facebook, and Instagram."
+          onSaveCharacterClick={(chip) => {
+            updateDraft({ modelRef: chip, ...(draft.faceRef ? {} : { faceRef: chip }) });
+            setNewName(chip.label);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
         />
       </div>
     </StudioShell>

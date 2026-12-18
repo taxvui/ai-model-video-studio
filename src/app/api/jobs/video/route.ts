@@ -19,15 +19,22 @@ import { checkRateLimit } from "@/lib/security/rate-limit";
 
 const CreateVideoJobSchema = z.object({
   idempotencyKey: z.string().min(4).max(120).optional(),
-  mode: z.enum(["image2video", "omni", "text2video", "effects"]).default("image2video"),
+  mode: z
+    .enum(["image2video", "omni", "motion_control", "text2video", "effects"])
+    .default("image2video"),
   model: z.string().min(1).optional(),
   prompt: z.string().max(12000).default(""),
   negativePrompt: z.string().max(1500).optional(),
   firstFrameAssetId: z.string().optional(),
+  characterReferenceRef: z.string().max(240).optional(),
   middleFrameAssetIds: z.array(z.string()).max(8).optional(),
   lastFrameAssetId: z.string().optional(),
   secondImageAssetId: z.string().optional(),
   allowSelfPairDualEffect: z.boolean().default(false),
+  motionSocialVideoId: z.string().max(240).optional(),
+  motionVideoUrl: z.string().url().max(4096).optional(),
+  characterOrientation: z.enum(["video", "image"]).default("video"),
+  keepOriginalSound: z.boolean().default(true),
   omniReferRefs: z
     .array(
       z.object({
@@ -89,7 +96,11 @@ export async function POST(req: Request) {
     return apiError("KLING_API_KEY is not configured in server ENV.", 503);
   }
 
-  if (data.mode !== "effects" && data.prompt.trim().length < 3) {
+  if (
+    data.mode !== "effects" &&
+    data.mode !== "motion_control" &&
+    data.prompt.trim().length < 3
+  ) {
     return apiError("Prompt must be at least 3 characters.", 400);
   }
 
@@ -120,8 +131,12 @@ export async function POST(req: Request) {
     : cap.supportedResolutions[cap.supportedResolutions.length - 1];
 
   const cameraCue = describeKlingCameraMovement(data.cameraControl);
+  const defaultPromptByMode =
+    data.mode === "motion_control"
+      ? "The character from the reference image performs the exact motion, choreography, and camera framing of the reference video while maintaining tall realistic adult proportions, facial identity, and exact outfit."
+      : "Commercial video effect showcase.";
   const enrichedPrompt = [
-    data.prompt.trim() || "Commercial video effect showcase.",
+    data.prompt.trim() || defaultPromptByMode,
     cameraCue,
     data.modelMotion ? `Subject motion: ${data.modelMotion.trim()}.` : "",
     data.expression ? `Facial expression: ${data.expression.trim()}.` : "",
@@ -144,10 +159,15 @@ export async function POST(req: Request) {
       prompt: enrichedPrompt,
       negativePrompt: data.negativePrompt,
       firstFrameAssetId: data.firstFrameAssetId,
+      characterReferenceRef: data.characterReferenceRef,
       middleFrameAssetIds: data.middleFrameAssetIds,
       lastFrameAssetId: data.lastFrameAssetId,
       secondImageAssetId: data.secondImageAssetId,
       allowSelfPairDualEffect: data.allowSelfPairDualEffect,
+      motionSocialVideoId: data.motionSocialVideoId,
+      motionVideoUrl: data.motionVideoUrl,
+      characterOrientation: data.characterOrientation,
+      keepOriginalSound: data.keepOriginalSound,
       omniReferRefs: data.omniReferRefs,
       effectScenes: data.effectScenes,
       combineEffectsWithModel: data.combineEffectsWithModel,

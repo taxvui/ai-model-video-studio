@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   Check,
@@ -8,8 +9,10 @@ import {
   Film,
   Layers,
   Loader2,
+  Play,
   Plus,
   RefreshCw,
+  ScanSearch,
   Search,
   Sparkles,
   Trash2,
@@ -17,6 +20,10 @@ import {
   Wand2,
   XCircle,
 } from "lucide-react";
+import {
+  platformBadgeStyle,
+  type SocialVideoDTO,
+} from "@/components/library/SocialMediaScannerAndVideoLibrary";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
 import { AspectRatioSelector } from "@/components/studio/AspectRatioSelector";
@@ -97,7 +104,10 @@ interface VideoJobStatus {
 export default function VideoStudioPage() {
   const { locale, user, t, draft, updateDraft, pushToast } = useStudio();
 
-  const [mode, setMode] = useState<VideoMode>("image2video");
+  const [mode, setMode] = useState<VideoMode>(
+    (draft.videoMode as VideoMode) ||
+      (draft.motionSocialVideoId ? "motion_control" : "image2video")
+  );
   const [model, setModel] = useState("kling-4.0");
   const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>(
     (draft.videoAspectRatio as VideoAspectRatio) || "9:16"
@@ -146,6 +156,38 @@ export default function VideoStudioPage() {
   const [secondEffectImageId, setSecondEffectImageId] = useState("");
   const [useStudioOmniRefs, setUseStudioOmniRefs] = useState(true);
   const [availableFrames, setAvailableFrames] = useState<AssetChoice[]>([]);
+
+  // Motion Control (Social Video + Selected Character Reference)
+  const [socialMotionVideos, setSocialMotionVideos] = useState<SocialVideoDTO[]>(
+    []
+  );
+  const [motionPlatformFilter, setMotionPlatformFilter] = useState<
+    "all" | "tiktok" | "facebook" | "instagram"
+  >("all");
+  const [motionSocialVideoId, setMotionSocialVideoId] = useState(
+    draft.motionSocialVideoId || ""
+  );
+  const [customMotionVideoUrl, setCustomMotionVideoUrl] = useState("");
+  const [characterSourceKind, setCharacterSourceKind] = useState<
+    "library_ref" | "uploaded_frame"
+  >(() =>
+    draft.faceRef?.ref || draft.modelRef?.ref ? "library_ref" : "uploaded_frame"
+  );
+  const [characterReferenceRef, setCharacterReferenceRef] = useState(
+    draft.faceRef?.ref || draft.modelRef?.ref || ""
+  );
+  const [libraryModelOptions, setLibraryModelOptions] = useState<
+    Array<{
+      ref: string;
+      label: string;
+      sourceName: string;
+      thumbUrl: string | null;
+    }>
+  >([]);
+  const [characterOrientation, setCharacterOrientation] = useState<
+    "video" | "image"
+  >("video");
+  const [keepOriginalSound, setKeepOriginalSound] = useState(true);
 
   // Kling Official Effect Templates Catalog & Combo Builder
   const fxStats = useMemo(() => getKlingEffectsCatalogStats(), []);
@@ -258,9 +300,103 @@ export default function VideoStudioPage() {
     if (user) void loadFrames();
   }, [user, loadFrames]);
 
+  const loadMotionResources = useCallback(async () => {
+    try {
+      const [vidRes, modelRes, faceRes] = await Promise.all([
+        fetch("/api/social/videos?pageSize=48", { cache: "no-store" }),
+        fetch("/api/atlas?kind=model&pageSize=36", { cache: "no-store" }),
+        fetch("/api/atlas?kind=face&pageSize=24", { cache: "no-store" }),
+      ]);
+      if (vidRes.ok) {
+        const vd = await vidRes.json();
+        const items: SocialVideoDTO[] = vd.items ?? [];
+        setSocialMotionVideos(items);
+        if (!motionSocialVideoId && items.length > 0) {
+          setMotionSocialVideoId(items[0].id);
+        }
+      }
+      const opts: Array<{
+        ref: string;
+        label: string;
+        sourceName: string;
+        thumbUrl: string | null;
+      }> = [];
+      if (draft.faceRef?.ref) {
+        opts.push({
+          ref: draft.faceRef.ref,
+          label: `★ Đang chọn (Khuôn mặt): ${draft.faceRef.label}`,
+          sourceName: "draft",
+          thumbUrl: draft.faceRef.thumbUrl ?? null,
+        });
+      }
+      if (draft.modelRef?.ref && draft.modelRef.ref !== draft.faceRef?.ref) {
+        opts.push({
+          ref: draft.modelRef.ref,
+          label: `★ Đang chọn (Người mẫu): ${draft.modelRef.label}`,
+          sourceName: "draft",
+          thumbUrl: draft.modelRef.thumbUrl ?? null,
+        });
+      }
+      if (modelRes.ok) {
+        const md = await modelRes.json();
+        for (const item of md.items ?? []) {
+          const ref = `atlas:${item.id}`;
+          if (opts.some((o) => o.ref === ref)) continue;
+          const srcTag = (item.sourceName || "PoseAtlas").toUpperCase();
+          opts.push({
+            ref,
+            label: `[${srcTag}] ${item.title} (${item.externalCode})`,
+            sourceName: item.sourceName || "RuiC-PoseAtlas",
+            thumbUrl: item.thumbUrl ?? null,
+          });
+        }
+      }
+      if (faceRes.ok) {
+        const fd = await faceRes.json();
+        for (const item of fd.items ?? []) {
+          const ref = `atlas:${item.id}`;
+          if (opts.some((o) => o.ref === ref)) continue;
+          opts.push({
+            ref,
+            label: `[FACE] ${item.title} (${item.externalCode})`,
+            sourceName: "PortraitAtlas",
+            thumbUrl: item.thumbUrl ?? null,
+          });
+        }
+      }
+      setLibraryModelOptions(opts);
+      if (!characterReferenceRef && opts.length > 0) {
+        setCharacterReferenceRef(opts[0].ref);
+      }
+    } catch {
+      // ignore transient load error
+    }
+  }, [
+    characterReferenceRef,
+    draft.faceRef,
+    draft.modelRef,
+    motionSocialVideoId,
+  ]);
+
+  useEffect(() => {
+    if (user) void loadMotionResources();
+  }, [user, loadMotionResources]);
+
+  useEffect(() => {
+    if (draft.videoMode === "motion_control" && mode !== "motion_control") {
+      setMode("motion_control");
+      updateDraft({ videoMode: undefined });
+    }
+    if (draft.motionSocialVideoId && draft.motionSocialVideoId !== motionSocialVideoId) {
+      setMotionSocialVideoId(draft.motionSocialVideoId);
+    }
+  }, [draft.motionSocialVideoId, draft.videoMode]);
+
   useEffect(() => {
     if (cap.provider !== "kling") {
       if (mode === "effects") {
+        setMode(cap.supportedModes[0]);
+      } else if (!cap.supportedModes.includes(mode)) {
         setMode(cap.supportedModes[0]);
       }
       if (combineEffectsWithModel) {
@@ -432,6 +568,12 @@ export default function VideoStudioPage() {
     nativeAudio,
     multiShot,
     cameraControl,
+    motionSocialVideoId,
+    customMotionVideoUrl,
+    characterSourceKind,
+    characterReferenceRef,
+    characterOrientation,
+    keepOriginalSound,
   ]);
 
   const hasDualEffectSelected = useMemo(
@@ -617,6 +759,40 @@ export default function VideoStudioPage() {
 
   async function submitVideoJob() {
     if (inFlightSubmitRef.current) return;
+    if (mode === "motion_control") {
+      const hasChar =
+        characterSourceKind === "library_ref"
+          ? Boolean(characterReferenceRef.trim())
+          : Boolean(firstFrameId);
+      if (!hasChar) {
+        pushToast({
+          kind: "error",
+          title:
+            locale === "vi"
+              ? "Chưa chọn ảnh Nhân vật tham chiếu"
+              : "Missing Character Reference Image",
+          description:
+            locale === "vi"
+              ? "Hãy chọn 1 người mẫu/khuôn mặt từ Thư viện hoặc tải ảnh nhân vật lên."
+              : "Select a character from the library or upload a portrait/full-body image.",
+        });
+        return;
+      }
+      if (!motionSocialVideoId && !customMotionVideoUrl.trim()) {
+        pushToast({
+          kind: "error",
+          title:
+            locale === "vi"
+              ? "Chưa chọn Video chuyển động mẫu"
+              : "Missing Motion Reference Video",
+          description:
+            locale === "vi"
+              ? "Hãy chọn 1 video mẫu từ thư viện TikTok/Facebook/Instagram hoặc dán link video mẫu HD."
+              : "Select a scanned TikTok/Facebook/Instagram video or paste a direct video URL.",
+        });
+        return;
+      }
+    }
     if (
       hasDualEffectSelected &&
       !secondEffectImageId &&
@@ -645,15 +821,22 @@ export default function VideoStudioPage() {
     const idempotencyKey = pendingIdempotencyKeyRef.current;
 
     try {
+      const useUploadedForMotion =
+        mode === "motion_control" && characterSourceKind === "uploaded_frame";
       const needsFirstFrame =
         mode === "image2video" ||
         mode === "effects" ||
+        useUploadedForMotion ||
         combineEffectsWithModel ||
         (mode === "omni" && Boolean(firstFrameId));
 
       const resolvedFirstFrameId = needsFirstFrame
         ? await ensureKlingCompatibleFrameId(firstFrameId)
         : undefined;
+      const resolvedCharacterRef =
+        mode === "motion_control" && characterSourceKind === "library_ref"
+          ? characterReferenceRef.trim() || undefined
+          : undefined;
       const resolvedLastFrameId =
         mode !== "text2video" && lastFrameId
           ? await ensureKlingCompatibleFrameId(lastFrameId)
@@ -696,6 +879,17 @@ export default function VideoStudioPage() {
           prompt,
           negativePrompt,
           firstFrameAssetId: resolvedFirstFrameId,
+          characterReferenceRef: resolvedCharacterRef,
+          ...(mode === "motion_control"
+            ? {
+                motionSocialVideoId: customMotionVideoUrl.trim()
+                  ? undefined
+                  : motionSocialVideoId || undefined,
+                motionVideoUrl: customMotionVideoUrl.trim() || undefined,
+                characterOrientation,
+                keepOriginalSound,
+              }
+            : {}),
           middleFrameAssetIds:
             resolvedMiddleIds.length > 0 ? resolvedMiddleIds : undefined,
           lastFrameAssetId: resolvedLastFrameId,
@@ -1009,6 +1203,11 @@ export default function VideoStudioPage() {
                       labelEn: "Image-to-Video (Keyframes)",
                     },
                     {
+                      id: "motion_control",
+                      labelVi: "Chuyển động theo Video mẫu (TikTok/FB/IG)",
+                      labelEn: "Motion Control (Social Video Ref)",
+                    },
+                    {
                       id: "omni",
                       labelVi: "Omni Đa Tham Chiếu",
                       labelEn: "Omni Multi-Reference",
@@ -1077,7 +1276,9 @@ export default function VideoStudioPage() {
             </div>
           </div>
 
-          {activeVideoEngine === "kling" && mode !== "effects" && (
+          {activeVideoEngine === "kling" &&
+            mode !== "effects" &&
+            mode !== "motion_control" && (
             <label className="flex flex-wrap items-center gap-2 rounded-xl border border-fuchsia-500/30 bg-fuchsia-500/10 px-3.5 py-2.5 text-xs font-semibold text-fuchsia-200">
               <input
                 type="checkbox"
@@ -1093,6 +1294,334 @@ export default function VideoStudioPage() {
             </label>
           )}
         </div>
+
+        {/* Motion Control Studio Panel (Social Reference Video + Selected Character Image) */}
+        {mode === "motion_control" && (
+          <div className="studio-card space-y-5 border-indigo-500/35 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-bold">
+                  <Play className="h-4 w-4 text-indigo-400" />
+                  {locale === "vi"
+                    ? "Tạo Chuyển Động Theo Video Mẫu (TikTok · Facebook · Instagram)"
+                    : "Motion Control — Animate Selected Character from Social Reference Video"}
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  {locale === "vi"
+                    ? "Kết hợp 1 Ảnh Nhân Vật Tham Chiếu (giữ 100% khuôn mặt & trang phục) với 1 Video Chuyển Động Mẫu lấy từ TikTok, Facebook hoặc Instagram mà không cần tải video về web."
+                    : "Combines 1 Character Reference Image (preserving face & outfit) with 1 Reference Motion Video scanned from TikTok, Facebook, or Instagram without storing files on the web server."}
+                </p>
+              </div>
+              <Link
+                href="/library/models"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/25"
+              >
+                <ScanSearch className="h-3.5 w-3.5" />
+                {locale === "vi"
+                  ? "Quét thêm Ảnh/Video TikTok · FB · IG"
+                  : "Scan More TikTok · FB · IG"}
+              </Link>
+            </div>
+
+            <div className="grid gap-5 lg:grid-cols-2">
+              {/* Column 1: Character Reference Selection */}
+              <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-indigo-300">
+                    {locale === "vi"
+                      ? "1. Ảnh Nhân Vật Tham Chiếu"
+                      : "1. Character Reference Image"}
+                  </h3>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCharacterSourceKind("library_ref")}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                        characterSourceKind === "library_ref"
+                          ? "bg-indigo-600 text-white"
+                          : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      {locale === "vi"
+                        ? "Thư viện Người mẫu / Social"
+                        : "Model / Social Library"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCharacterSourceKind("uploaded_frame")}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                        characterSourceKind === "uploaded_frame"
+                          ? "bg-indigo-600 text-white"
+                          : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      {locale === "vi"
+                        ? "Ảnh AI đã tạo / Tải lên"
+                        : "Generated / Uploaded"}
+                    </button>
+                  </div>
+                </div>
+
+                {characterSourceKind === "library_ref" ? (
+                  <div className="space-y-2.5">
+                    <select
+                      value={characterReferenceRef}
+                      onChange={(e) => setCharacterReferenceRef(e.target.value)}
+                      className="studio-input w-full px-3 py-2 text-xs"
+                    >
+                      <option value="">
+                        {locale === "vi"
+                          ? "-- Chọn nhân vật từ Thư viện / TikTok / FB / IG --"
+                          : "-- Select character from Library / TikTok / FB / IG --"}
+                      </option>
+                      {libraryModelOptions.map((opt) => (
+                        <option key={opt.ref} value={opt.ref}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    {(() => {
+                      const activeOpt = libraryModelOptions.find(
+                        (o) => o.ref === characterReferenceRef
+                      );
+                      const previewImg =
+                        activeOpt?.thumbUrl ||
+                        (characterReferenceRef.startsWith("atlas:")
+                          ? `/api/atlas/preview?id=${encodeURIComponent(characterReferenceRef.slice("atlas:".length))}&variant=thumb`
+                          : null);
+                      return previewImg ? (
+                        <div className="flex items-center gap-3 rounded-xl bg-[var(--bg-surface)] p-2.5">
+                          <img
+                            src={previewImg}
+                            alt={activeOpt?.label || characterReferenceRef}
+                            className="h-28 w-20 rounded-lg object-cover"
+                          />
+                          <div className="min-w-0 flex-1 text-xs">
+                            <p className="font-semibold">
+                              {activeOpt?.label || characterReferenceRef}
+                            </p>
+                            <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                              {locale === "vi"
+                                ? "Hệ thống sẽ truyền ảnh gốc độ phân giải cao (HD Input) để giữ 100% khuôn mặt & thiết kế trang phục."
+                                : "Full-resolution source image will be bound to preserve facial identity and outfit."}
+                            </p>
+                          </div>
+                        </div>
+                      ) : null;
+                    })()}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={firstFrameId}
+                        onChange={(e) => setFirstFrameId(e.target.value)}
+                        className="studio-input flex-1 px-3 py-2 text-xs"
+                      >
+                        <option value="">
+                          {locale === "vi"
+                            ? "-- Chọn ảnh AI đã tạo hoặc tải lên --"
+                            : "-- Select generated or uploaded image --"}
+                        </option>
+                        {availableFrames.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.label} ({f.width ?? "?"}×{f.height ?? "?"})
+                          </option>
+                        ))}
+                      </select>
+                      <label className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white">
+                        <Upload className="h-3.5 w-3.5" />
+                        {t.common.upload}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/*"
+                          className="hidden"
+                          onChange={handleUploadFrame}
+                        />
+                      </label>
+                    </div>
+                    {selectedFirstFrame && (
+                      <img
+                        src={selectedFirstFrame.signedUrl}
+                        alt={selectedFirstFrame.label}
+                        className="max-h-40 rounded-xl border border-[var(--border-subtle)] object-contain"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Column 2: Reference Motion Video from TikTok / Facebook / Instagram */}
+              <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-emerald-300">
+                    {locale === "vi"
+                      ? "2. Video Chuyển Động Mẫu (TikTok · FB · IG)"
+                      : "2. Reference Motion Video (TikTok · FB · IG)"}
+                  </h3>
+                  <div className="flex flex-wrap gap-1">
+                    {(["all", "tiktok", "facebook", "instagram"] as const).map(
+                      (pf) => (
+                        <button
+                          key={pf}
+                          type="button"
+                          onClick={() => setMotionPlatformFilter(pf)}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            motionPlatformFilter === pf
+                              ? "bg-emerald-600 text-white"
+                              : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {pf === "all"
+                            ? locale === "vi"
+                              ? "Tất cả"
+                              : "All"
+                            : pf}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                {(() => {
+                  const filteredVids = socialMotionVideos.filter(
+                    (v) =>
+                      motionPlatformFilter === "all" ||
+                      v.platform === motionPlatformFilter
+                  );
+                  const activeVid =
+                    socialMotionVideos.find((v) => v.id === motionSocialVideoId) ??
+                    null;
+
+                  return (
+                    <div className="space-y-2.5">
+                      <select
+                        value={motionSocialVideoId}
+                        onChange={(e) => {
+                          setMotionSocialVideoId(e.target.value);
+                          setCustomMotionVideoUrl("");
+                        }}
+                        className="studio-input w-full px-3 py-2 text-xs"
+                      >
+                        <option value="">
+                          {filteredVids.length === 0
+                            ? locale === "vi"
+                              ? "-- Chưa có video mẫu đã quét (quét tại Thư viện người mẫu hoặc dán link bên dưới) --"
+                              : "-- No scanned motion videos yet (scan in Model Library or paste URL below) --"
+                            : locale === "vi"
+                              ? "-- Chọn video chuyển động mẫu đã quét --"
+                              : "-- Select scanned motion video --"}
+                        </option>
+                        {filteredVids.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            [{v.platform.toUpperCase()}] {v.title}
+                            {v.durationSeconds
+                              ? ` (${Math.round(v.durationSeconds)}s)`
+                              : ""}
+                          </option>
+                        ))}
+                      </select>
+
+                      {activeVid && !customMotionVideoUrl.trim() && (
+                        <div className="flex items-start gap-3 rounded-xl bg-[var(--bg-surface)] p-2.5">
+                          <video
+                            src={activeVid.streamUrl}
+                            poster={activeVid.thumbStreamUrl ?? undefined}
+                            controls
+                            preload="metadata"
+                            playsInline
+                            className="h-32 w-24 shrink-0 rounded-lg bg-black object-contain"
+                          />
+                          <div className="min-w-0 flex-1 text-xs">
+                            <span
+                              className={`inline-block rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase ${platformBadgeStyle(activeVid.platform).className}`}
+                            >
+                              {activeVid.platform}
+                            </span>
+                            <p className="mt-1 line-clamp-2 font-semibold">
+                              {activeVid.title}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                              @{activeVid.authorHandle}
+                              {activeVid.durationSeconds
+                                ? ` · ${Math.round(activeVid.durationSeconds)}s`
+                                : ""}
+                              {activeVid.width && activeVid.height
+                                ? ` · ${activeVid.width}×${activeVid.height}`
+                                : ""}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
+                          {locale === "vi"
+                            ? "Hoặc dán trực tiếp link CDN video mẫu (.mp4 HD):"
+                            : "Or paste direct HD motion video CDN URL (.mp4):"}
+                        </label>
+                        <input
+                          type="url"
+                          value={customMotionVideoUrl}
+                          onChange={(e) => setCustomMotionVideoUrl(e.target.value)}
+                          placeholder="https://... (TikTok / Facebook / Instagram CDN .mp4)"
+                          className="studio-input w-full px-3 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Motion Control Alignment & Sound Controls */}
+            <div className="grid gap-3 rounded-xl bg-[var(--bg-elevated)] p-3.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {locale === "vi"
+                    ? "Hướng không gian & Khung hình Nhân vật (character_orientation)"
+                    : "Character Spatial Orientation (character_orientation)"}
+                </label>
+                <select
+                  value={characterOrientation}
+                  onChange={(e) =>
+                    setCharacterOrientation(
+                      e.target.value === "image" ? "image" : "video"
+                    )
+                  }
+                  className="studio-input w-full px-3 py-2 text-xs"
+                >
+                  <option value="video">
+                    {locale === "vi"
+                      ? "Theo Video Mẫu (video — hỗ trợ tới 30s, khớp vũ đạo/bước đi/góc xoay)"
+                      : "Follow Reference Video (video — up to 30s, full body & camera motion)"}
+                  </option>
+                  <option value="image">
+                    {locale === "vi"
+                      ? "Theo Ảnh Nhân Vật (image — tối đa 10s, giữ góc đứng gốc của ảnh)"
+                      : "Follow Character Image (image — up to 10s, anchor initial framing)"}
+                  </option>
+                </select>
+              </div>
+
+              <div className="flex items-end">
+                <label className="flex w-full cursor-pointer items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={keepOriginalSound}
+                    onChange={(e) => setKeepOriginalSound(e.target.checked)}
+                  />
+                  <span>
+                    {locale === "vi"
+                      ? "Giữ âm thanh / nhạc nền gốc từ video mẫu (keep_original_sound)"
+                      : "Keep original audio / beat from reference video"}
+                  </span>
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Official Kling Effect Templates Browser (shown in Effects mode or Hybrid Combo mode) */}
         {activeVideoEngine === "kling" && (mode === "effects" || combineEffectsWithModel) && (
@@ -1324,7 +1853,7 @@ export default function VideoStudioPage() {
         )}
 
         {/* Keyframes & Effect Input Images */}
-        {mode !== "text2video" && (
+        {mode !== "text2video" && mode !== "motion_control" && (
           <div className="studio-card space-y-4 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-bold">
