@@ -2,6 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import {
   getImageModelCapability,
   resolveGeminiModelRouting,
+  type ImageResolution,
 } from "@/lib/capabilities/matrix";
 import { parseImageMetadata } from "@/lib/media/image-metadata";
 import { normalizeGeminiApiBaseUrl } from "@/lib/platform/env";
@@ -78,6 +79,30 @@ export interface GeminiInteractionsTransport {
     params: Record<string, unknown>,
     options: { apiVersion: "v1" | "v1beta"; timeoutMs: number }
   ): Promise<GeminiGenerateContentResponseLike>;
+}
+
+function isUltraDetailReferenceRole(role: string): boolean {
+  const normalized = role.trim().toLowerCase();
+  return (
+    normalized === "primary_face" ||
+    normalized === "face" ||
+    normalized === "character" ||
+    normalized === "outfit" ||
+    normalized === "accessory" ||
+    normalized === "product"
+  );
+}
+
+function resolveEffectiveGeminiImageSize(
+  requested: ImageResolution,
+  supportedResolutions: ImageResolution[]
+): "1K" | "2K" | "4K" | "8K" {
+  // Never leave `imageSize`/`image_size` unset on "Auto" (which makes Gemini drop down to 1K / ~768x1376).
+  // Promote "Auto" to crisp "2K" (~1536x2752 / 2048x2048, 4x pixel density of 1K) whenever supported.
+  if (requested === "Auto") {
+    return supportedResolutions.includes("2K") ? "2K" : "1K";
+  }
+  return requested;
 }
 
 function buildRoleFallbackInstruction(index: number, role: string): string {
@@ -259,75 +284,120 @@ export class GeminiImageProvider implements ImageProvider {
     }
 
     const cap = getImageModelCapability(routing.id);
-    const timeoutMs = req.resolution === "4K" || req.resolution === "8K" ? 300_000 : 120_000;
+    const effectiveSize = resolveEffectiveGeminiImageSize(
+      req.resolution,
+      cap.supportedResolutions
+    );
+    const timeoutMs =
+      effectiveSize === "4K" || effectiveSize === "8K" ? 300_000 : 120_000;
 
     if (routing.primaryApi === "generate_content") {
-      return this.generateViaGenerateContent(req, routing.id, timeoutMs);
+      return this.generateViaGenerateContent(
+        req,
+        routing.id,
+        effectiveSize,
+        timeoutMs
+      );
     }
-    return this.generateViaInteractions(req, routing.id, cap.apiVersion, cap.supportsPngOutput, timeoutMs);
+    return this.generateViaInteractions(
+      req,
+      routing.id,
+      effectiveSize,
+      cap.apiVersion,
+      cap.supportsPngOutput,
+      timeoutMs
+    );
   }
 
   private async generateViaGenerateContent(
     req: GenerateImageRequest,
     modelId: string,
+    effectiveSize: "1K" | "2K" | "4K" | "8K",
     timeoutMs: number
   ): Promise<GeneratedImageResult> {
-    // GenerateContent imageConfig (aspectRatio, imageSize) requires v1beta on @google/genai
+    // GenerateContent imageConfig (aspectRatio, imageSize) and per-part mediaResolution require v1beta on @google/genai
     const apiVersion = "v1beta" as const;
-    const parts: Array<Record<string, unknown>> = [];
-
-    for (let idx = 0; idx < req.references.length; idx += 1) {
-      const ref = req.references[idx];
-      parts.push({
-        text: ref.inlineInstruction || buildRoleFallbackInstruction(idx, ref.role),
+    const buildParts = (includeMediaResolution: boolean): Array<Record<string, unknown>> => {
+      const built: Array<Record<string, unknown>> = [];
+      for (let idx = 0; idx < req.references.length; idx += 1) {
+        const ref = req.references[idx];
+        built.push({
+          text: ref.inlineInstruction || buildRoleFallbackInstruction(idx, ref.role),
+        });
+        built.push({
+          inlineData: {
+            mimeType: ref.mimeType,
+            data: ref.base64Data,
+          },
+          ...(includeMediaResolution
+            ? {
+                mediaResolution: {
+                  level: isUltraDetailReferenceRole(ref.role)
+                    ? "MEDIA_RESOLUTION_ULTRA_HIGH"
+                    : "MEDIA_RESOLUTION_HIGH",
+                },
+              }
+            : {}),
+        });
+      }
+      built.push({
+        text: req.prompt,
       });
-      parts.push({
-        inlineData: {
-          mimeType: ref.mimeType,
-          data: ref.base64Data,
-        },
-      });
-    }
-    parts.push({
-      text: req.prompt,
-    });
+      return built;
+    };
 
     const imageConfig: Record<string, unknown> = {
       aspectRatio: req.aspectRatio,
+      imageSize: effectiveSize,
     };
-    if (req.resolution !== "Auto") {
-      imageConfig.imageSize = req.resolution;
-    }
 
-    const payload: Record<string, unknown> = {
+    const buildPayload = (includeMediaResolution: boolean): Record<string, unknown> => ({
       model: modelId,
       contents: [
         {
           role: "user",
-          parts,
+          parts: buildParts(includeMediaResolution),
         },
       ],
       config: {
         responseModalities: ["TEXT", "IMAGE"],
         imageConfig,
       },
-    };
+    });
 
     const transport = this.getTransport(apiVersion, timeoutMs);
     let response: GeminiGenerateContentResponseLike;
     try {
-      response = await transport.generateContent(payload, {
+      response = await transport.generateContent(buildPayload(true), {
         apiVersion,
         timeoutMs,
       });
     } catch (err) {
-      throw normalizeGeminiProviderError(
-        err,
-        modelId,
-        "generate_content",
-        timeoutMs,
-        this.apiKey
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/media[_\s]?resolution/i.test(msg)) {
+        try {
+          response = await transport.generateContent(buildPayload(false), {
+            apiVersion,
+            timeoutMs,
+          });
+        } catch (retryErr) {
+          throw normalizeGeminiProviderError(
+            retryErr,
+            modelId,
+            "generate_content",
+            timeoutMs,
+            this.apiKey
+          );
+        }
+      } else {
+        throw normalizeGeminiProviderError(
+          err,
+          modelId,
+          "generate_content",
+          timeoutMs,
+          this.apiKey
+        );
+      }
     }
 
     if (response.promptFeedback?.blockReason) {
@@ -403,68 +473,106 @@ export class GeminiImageProvider implements ImageProvider {
   private async generateViaInteractions(
     req: GenerateImageRequest,
     modelId: string,
+    effectiveSize: "1K" | "2K" | "4K" | "8K",
     defaultApiVersion: "v1" | "v1beta",
     supportsPngOutput: boolean,
     timeoutMs: number
   ): Promise<GeneratedImageResult> {
     const requiresV1Beta =
       defaultApiVersion === "v1beta" ||
-      req.resolution === "8K" ||
-      (supportsPngOutput && req.resolution === "4K");
+      effectiveSize === "8K" ||
+      supportsPngOutput;
     const apiVersion: "v1" | "v1beta" = requiresV1Beta ? "v1beta" : "v1";
 
-    const inputParts: Array<Record<string, unknown>> = [];
-    for (let idx = 0; idx < req.references.length; idx += 1) {
-      const ref = req.references[idx];
-      inputParts.push({
+    const buildInputParts = (
+      includeInputResolution: boolean
+    ): Array<Record<string, unknown>> => {
+      const built: Array<Record<string, unknown>> = [];
+      for (let idx = 0; idx < req.references.length; idx += 1) {
+        const ref = req.references[idx];
+        built.push({
+          type: "text",
+          text: ref.inlineInstruction || buildRoleFallbackInstruction(idx, ref.role),
+        });
+        built.push({
+          type: "image",
+          mime_type: ref.mimeType,
+          data: ref.base64Data,
+          ...(includeInputResolution
+            ? {
+                resolution: isUltraDetailReferenceRole(ref.role)
+                  ? "ultra_high"
+                  : "high",
+              }
+            : {}),
+        });
+      }
+      built.push({
         type: "text",
-        text: ref.inlineInstruction || buildRoleFallbackInstruction(idx, ref.role),
+        text: req.prompt,
       });
-      inputParts.push({
-        type: "image",
-        mime_type: ref.mimeType,
-        data: ref.base64Data,
-      });
-    }
-    inputParts.push({
-      type: "text",
-      text: req.prompt,
-    });
+      return built;
+    };
 
     const responseFormat: Record<string, unknown> = {
       type: "image",
       aspect_ratio: req.aspectRatio,
+      image_size: effectiveSize,
     };
 
-    if (req.resolution !== "Auto") {
-      responseFormat.image_size = req.resolution;
-    }
     if (apiVersion === "v1beta" && supportsPngOutput) {
       responseFormat.mime_type = "image/png";
     }
 
-    const payload: Record<string, unknown> = {
+    const buildPayload = (
+      includeEnhancedSharpnessConfig: boolean
+    ): Record<string, unknown> => ({
       model: modelId,
-      input: inputParts,
+      input: buildInputParts(includeEnhancedSharpnessConfig),
       response_format: responseFormat,
-    };
+      ...(includeEnhancedSharpnessConfig
+        ? {
+            generation_config: {
+              thinking_level: "high",
+            },
+          }
+        : {}),
+    });
 
     // Never pass max_output_tokens to Nano Banana image models per SDK spec
     const transport = this.getTransport(apiVersion, timeoutMs);
     let interaction: GeminiInteractionResponseLike;
     try {
-      interaction = await transport.createInteraction(payload, {
+      interaction = await transport.createInteraction(buildPayload(true), {
         apiVersion,
         timeoutMs,
       });
     } catch (err) {
-      throw normalizeGeminiProviderError(
-        err,
-        modelId,
-        "interactions",
-        timeoutMs,
-        this.apiKey
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/thinking_level|resolution/i.test(msg)) {
+        try {
+          interaction = await transport.createInteraction(buildPayload(false), {
+            apiVersion,
+            timeoutMs,
+          });
+        } catch (retryErr) {
+          throw normalizeGeminiProviderError(
+            retryErr,
+            modelId,
+            "interactions",
+            timeoutMs,
+            this.apiKey
+          );
+        }
+      } else {
+        throw normalizeGeminiProviderError(
+          err,
+          modelId,
+          "interactions",
+          timeoutMs,
+          this.apiKey
+        );
+      }
     }
 
     if (

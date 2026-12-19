@@ -95,7 +95,11 @@ describe("GeminiImageProvider & GeminiTextProvider", () => {
     expect(opts.timeoutMs).toBe(300_000);
     expect(payload).not.toHaveProperty("max_output_tokens");
     // Verify interleaved [text, image, text, image, finalPromptText] structure
-    const inputArr = payload.input as Array<{ type: string; text?: string }>;
+    const inputArr = payload.input as Array<{
+      type: string;
+      text?: string;
+      resolution?: string;
+    }>;
     expect(inputArr.map((p) => p.type)).toEqual([
       "text",
       "image",
@@ -104,7 +108,10 @@ describe("GeminiImageProvider & GeminiTextProvider", () => {
       "text",
     ]);
     expect(inputArr[0].text).toContain("MASTER POSE BLUEPRINT");
+    expect(inputArr[1].resolution).toBe("high");
     expect(inputArr[2].text).toContain("FACIAL IDENTITY SOURCE ONLY");
+    expect(inputArr[3].resolution).toBe("ultra_high");
+    expect(payload.generation_config).toEqual({ thinking_level: "high" });
     expect(res.width).toBe(1536);
     expect(res.height).toBe(2752);
     expect(res.mimeType).toBe("image/png");
@@ -265,11 +272,36 @@ describe("GeminiImageProvider & GeminiTextProvider", () => {
     // 6 references * 2 parts (role text + inlineData) + 1 final prompt text = 13 parts
     expect(contents[0].parts).toHaveLength(13);
     expect(String(contents[0].parts[0].text)).toContain("Face / Character Identity");
+    expect(contents[0].parts[1].mediaResolution).toEqual({
+      level: "MEDIA_RESOLUTION_ULTRA_HIGH",
+    });
     expect(String(contents[0].parts[2].text)).toContain("Model Body");
+    expect(contents[0].parts[3].mediaResolution).toEqual({
+      level: "MEDIA_RESOLUTION_HIGH",
+    });
     expect(String(contents[0].parts[4].text)).toContain("Outfit");
+    expect(contents[0].parts[5].mediaResolution).toEqual({
+      level: "MEDIA_RESOLUTION_ULTRA_HIGH",
+    });
     expect(String(contents[0].parts[6].text)).toContain("Product");
+    expect(contents[0].parts[7].mediaResolution).toEqual({
+      level: "MEDIA_RESOLUTION_ULTRA_HIGH",
+    });
     expect(String(contents[0].parts[8].text)).toContain("Pose Blueprint");
     expect(String(contents[0].parts[10].text)).toContain("Camera Angle & Composition");
+
+    // Also verify "Auto" resolution promotes to "2K" instead of dropping to 1K
+    await provider.generateSingleImage({
+      model: "gemini-3-pro-image",
+      prompt: "Auto sharpness promotion check",
+      references: [],
+      aspectRatio: "9:16",
+      resolution: "Auto",
+    });
+    const [autoPayload] = generateContent.mock.calls[1] as unknown as [
+      { config: { imageConfig: { imageSize: string } } }
+    ];
+    expect(autoPayload.config.imageConfig.imageSize).toBe("2K");
 
     // Must return the final 2048x2048 image, NOT the 256x256 thought image
     expect(res.width).toBe(2048);

@@ -154,6 +154,13 @@ const GENERIC_DEFAULT_LENS_PATTERNS = [
   /^85mm f\/2\.0 portrait prime$/i,
 ];
 
+const GENERIC_SHALLOW_DOF_PATTERNS = [
+  /^shallow natural optical bokeh$/i,
+  /^shallow natural bokeh$/i,
+  /^shallow bokeh$/i,
+  /^auto$/i,
+];
+
 export function describePoseAngleGeometry(angleKey?: string | null): {
   angleKey: string;
   cameraDirective: string;
@@ -166,28 +173,32 @@ export function describePoseAngleGeometry(angleKey?: string | null): {
         angleKey: "high",
         cameraDirective:
           "HIGH-ANGLE OVERHEAD CAMERA VIEWPOINT (elevated camera positioned high above the subject tilting sharply downward, reproducing the exact top-down perspective compression, head-to-body foreshortening, and floor projection of the pose reference — DO NOT flatten or lower the camera to eye-level)",
-        recommendedLens: "35mm full-frame prime lens (natural overhead perspective)",
+        recommendedLens:
+          "35mm medium-format f/8 commercial studio prime lens (edge-to-edge tack-sharp overhead focus)",
       };
     case "low":
       return {
         angleKey: "low",
         cameraDirective:
           "LOW-ANGLE UPWARD CAMERA VIEWPOINT (camera positioned low near floor level tilting upward toward the subject, reproducing the exact upward perspective and elongated lower-body foreshortening of the pose reference — DO NOT raise the camera to eye-level)",
-        recommendedLens: "35mm full-frame prime lens (natural low-angle perspective)",
+        recommendedLens:
+          "35mm medium-format f/8 commercial studio prime lens (edge-to-edge tack-sharp low-angle focus)",
       };
     case "side":
       return {
         angleKey: "side",
         cameraDirective:
           "STRICT 90-DEGREE LATERAL SIDE-PROFILE VIEWPOINT (camera positioned directly at the side of the subject at 90° azimuth at waist/hip fashion camera height ~1.0m with a level horizontal optical axis, matching the exact lateral profile silhouette, torso orientation, and limb alignment of the pose reference without downward leg foreshortening — DO NOT rotate the subject or camera back toward the front)",
-        recommendedLens: "50mm standard full-frame prime lens",
+        recommendedLens:
+          "50mm medium-format f/8 commercial studio prime lens (edge-to-edge tack-sharp subject focus)",
       };
     case "diagonal":
       return {
         angleKey: "diagonal",
         cameraDirective:
           "THREE-QUARTER OBLIQUE DIAGONAL VIEWPOINT (~45° camera azimuth relative to the subject at waist/hip fashion camera height ~1.0m with a level horizontal optical axis, matching the exact oblique shoulder/hip angle, head turn, and depth perspective shown in the diagonal pose reference without downward leg compression)",
-        recommendedLens: "50mm standard full-frame prime lens",
+        recommendedLens:
+          "50mm medium-format f/8 commercial studio prime lens (edge-to-edge tack-sharp subject focus)",
       };
     case "front":
     default:
@@ -195,7 +206,8 @@ export function describePoseAngleGeometry(angleKey?: string | null): {
         angleKey: norm,
         cameraDirective:
           "DIRECT FRONTAL CAMERA VIEWPOINT (0° frontal azimuth facing the subject straight-on from waist/hip fashion camera height ~1.0m with a level horizontal optical axis so full leg length is preserved without downward foreshortening)",
-        recommendedLens: "50mm standard full-frame prime lens",
+        recommendedLens:
+          "50mm medium-format f/8 commercial studio prime lens (edge-to-edge tack-sharp subject focus)",
       };
   }
 }
@@ -354,12 +366,18 @@ export function composeStructuredImagePrompt(
   const effectiveLens = hasPoseRef
     ? isGenericLens || (framingInfo.isFullBody && /85mm/i.test(rawUserLens))
       ? framingInfo.isFullBody
-        ? "35mm–50mm full-frame prime lens (full-body perspective without telephoto cropping)"
+        ? "35mm–50mm medium-format f/8 commercial studio prime lens (edge-to-edge tack-sharp full-body focus without telephoto cropping)"
         : angleGeo.recommendedLens
       : rawUserLens
     : isGenericLens
-      ? "50mm f/2.0 standard commercial prime"
+      ? "50mm medium-format f/8 commercial studio prime lens (edge-to-edge tack-sharp subject focus)"
       : rawUserLens;
+
+  const rawUserDof = input.depthOfField?.trim() ?? "";
+  const effectiveDepthOfField =
+    !rawUserDof || GENERIC_SHALLOW_DOF_PATTERNS.some((rx) => rx.test(rawUserDof))
+      ? "deep f/5.6–f/8 tack-sharp commercial focus across 100% of the subject's face, eyes, hair strands, hands, outfit fabric weave, and shoes, with clean subtle background separation (NEVER blur any part of the model or clothing)"
+      : rawUserDof;
 
   const structuredJson: StructuredImagePromptJson = {
     character: {
@@ -407,7 +425,7 @@ export function composeStructuredImagePrompt(
     lighting: input.lighting.trim(),
     cameraAngle: effectiveCameraAngle,
     lens: effectiveLens,
-    depthOfField: input.depthOfField.trim(),
+    depthOfField: effectiveDepthOfField,
     aspectRatio: input.aspectRatio,
     resolution: input.resolution,
     negativePrompt: input.negativePrompt?.trim() ?? "",
@@ -634,6 +652,10 @@ export function composeStructuredImagePrompt(
   );
 
   sections.push(
+    "7. ULTRA-HIGH-DEFINITION OPTICAL SHARPNESS & MICRO-TEXTURE (100MP MEDIUM-FORMAT RAW ACUITY): Capture with the optical clarity of a 100MP medium-format commercial digital back (Hasselblad H6D-100c / Phase One IQ4) and high-speed studio strobe flash sync (zero motion blur, zero lens haze): razor-sharp iris & individual eyelash detail with crisp catchlights, authentic natural human micro skin-pore texture (NEVER waxy, plastic, or over-smoothed airbrushing), individually resolved hair strands, and high-frequency tack-sharp fabric weave, stitching, seams, lace, buttons, and typography across 100% of the subject from head to toe."
+  );
+
+  sections.push(
     "ANATOMICAL STATURE & PROPORTION LOCK (NON-NEGOTIABLE ANTI-SHORT / ANTI-STUBBY RULE): Render realistic tall adult runway/commercial model anatomy (172–178 cm / 5'8\"–5'10\", 7.5 to 8 heads tall, long slender thighs and lower legs/calves, natural high waistline, proportional small head-to-shoulder ratio). NEVER inherit 5.5–6 head chibi/doll proportions from the pose mannequin, NEVER paste an oversized macro head from the face portrait, and NEVER compress leg length to match compact ghost-mannequin or flat-lay outfit product cards."
   );
 
@@ -646,7 +668,14 @@ export function composeStructuredImagePrompt(
       ? "short stature, stubby legs, short legs, oversized head, big head, chibi/doll proportions, squat compressed torso-to-leg ratio, dwarf proportions"
       : "short stature, stubby legs, short legs, oversized head, big head, chibi/doll proportions, squat compressed torso-to-leg ratio, dwarf proportions, downward camera tilt foreshortening legs";
 
-  const combinedAvoid = [structuredJson.negativePrompt, antiShortAvoidTerms]
+  const antiBlurAvoidTerms =
+    "blurry, out-of-focus subject, soft focus, motion blur, defocus on face or clothing, low resolution, pixelated, JPEG compression artifacts, muddy textures, waxy airbrushed plastic skin, smudged facial details, blurred fabric weave";
+
+  const combinedAvoid = [
+    structuredJson.negativePrompt,
+    antiShortAvoidTerms,
+    antiBlurAvoidTerms,
+  ]
     .filter(Boolean)
     .join(", ");
   sections.push(`AVOID: ${combinedAvoid}.`);

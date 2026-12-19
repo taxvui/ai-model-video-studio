@@ -76,10 +76,14 @@ const CreateImageJobSchema = z.object({
   realismLevel: z
     .enum(["photorealistic", "hyperreal", "editorial_film"])
     .default("photorealistic"),
-  lighting: z.string().default("Soft diffused commercial key light"),
+  lighting: z.string().default("Crisp commercial studio strobe key light + subtle rim light"),
   cameraAngle: z.string().default("match_pose_reference"),
   lens: z.string().default("auto_by_pose"),
-  depthOfField: z.string().default("shallow natural bokeh"),
+  depthOfField: z
+    .string()
+    .default(
+      "f/8 tack-sharp full-subject commercial focus with clean subtle background separation"
+    ),
   aspectRatio: z
     .enum(["1:1", "9:16", "16:9", "4:3", "3:4", "3:2", "21:9"])
     .default("9:16"),

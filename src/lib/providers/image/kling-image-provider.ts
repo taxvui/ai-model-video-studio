@@ -213,7 +213,7 @@ export class KlingImageProvider implements ImageProvider {
     const fullPrompt = [
       req.prompt.trim(),
       ...roleLines,
-      "Tall adult fashion model stature (175 cm, 7.5–8 heads tall, proportional slender legs, realistic commercial photography).",
+      "Tall adult fashion model stature (175 cm, 7.5–8 heads tall, proportional slender legs). Ultra-sharp 100MP medium-format commercial studio RAW photography, f/8 tack-sharp focus across entire face, crisp iris & eyelashes, natural micro skin pores, individually resolved hair strands, and crisp high-frequency garment fabric weave — zero blur.",
     ]
       .filter(Boolean)
       .join(" ")
@@ -262,7 +262,7 @@ export class KlingImageProvider implements ImageProvider {
     const fullPrompt = [
       req.prompt.trim(),
       ...roleLines,
-      "Tall adult fashion model stature (175 cm, 7.5–8 heads tall, proportional slender legs, realistic commercial photography).",
+      "Tall adult fashion model stature (175 cm, 7.5–8 heads tall, proportional slender legs). Ultra-sharp 100MP medium-format commercial studio RAW photography, f/8 tack-sharp focus across entire face, crisp iris & eyelashes, natural micro skin pores, individually resolved hair strands, and crisp high-frequency garment fabric weave — zero blur.",
     ]
       .filter(Boolean)
       .join(" ")

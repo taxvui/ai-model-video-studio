@@ -62,7 +62,7 @@ const STORE_JOBS = "jobs";
 const STORE_ASSETS = "assets";
 const MAX_VAULT_JOBS = 60;
 const MAX_VAULT_ASSETS = 80;
-const MAX_CACHED_DATA_URL_CHARS = 8 * 1024 * 1024;
+const MAX_CACHED_DATA_URL_CHARS = 24 * 1024 * 1024;
 
 function isIndexedDbSupported(): boolean {
   return (
@@ -138,7 +138,7 @@ async function fetchUrlAsImageDataUrl(url: string): Promise<string | null> {
     const ct = res.headers.get("content-type") ?? "";
     if (!ct.startsWith("image/")) return null;
     const blob = await res.blob();
-    if (blob.size <= 0 || blob.size > 5.5 * 1024 * 1024) return null;
+    if (blob.size <= 0 || blob.size > 16 * 1024 * 1024) return null;
     return await blobToDataUrl(blob);
   } catch {
     return null;

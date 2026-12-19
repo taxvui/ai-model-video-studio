@@ -14,6 +14,7 @@ import {
   History,
   Image as ImageIcon,
   Loader2,
+  Maximize2,
   RefreshCw,
   Search,
   Shirt,
@@ -21,6 +22,8 @@ import {
   Trash2,
   UserCheck,
   Video,
+  X,
+  ZoomIn,
 } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
@@ -204,6 +207,14 @@ export default function HistoryPage() {
   const [activeTab, setActiveTab] = useState<
     "studio" | "gemini_cloud" | "kling_cloud"
   >("studio");
+  const [historyZoomItem, setHistoryZoomItem] = useState<{
+    url: string;
+    label: string;
+    width?: number | null;
+    height?: number | null;
+    mimeType?: string | null;
+  } | null>(null);
+  const [historyZoomActualPixels, setHistoryZoomActualPixels] = useState(false);
 
   // Studio DB Job History state
   const [jobs, setJobs] = useState<HistoryJobDTO[]>([]);
@@ -1592,22 +1603,61 @@ export default function HistoryPage() {
                                       </button>
                                     </div>
                                   ) : (
-                                    <img
-                                      src={item.signedUrl!}
-                                      alt="Output"
-                                      onError={() =>
-                                        setBrokenImageKeys((prev) => ({
-                                          ...prev,
-                                          [item.id]: true,
-                                        }))
-                                      }
-                                      className="max-h-80 w-full rounded-lg bg-black/35 object-contain"
-                                    />
+                                    <div className="group relative">
+                                      <img
+                                        src={item.signedUrl!}
+                                        alt="Output"
+                                        onClick={() => {
+                                          setHistoryZoomActualPixels(false);
+                                          setHistoryZoomItem({
+                                            url: item.signedUrl!,
+                                            label: `${job.model} #${item.itemIndex + 1}`,
+                                            width: item.actualWidth,
+                                            height: item.actualHeight,
+                                            mimeType: item.mimeType,
+                                          });
+                                        }}
+                                        onError={() =>
+                                          setBrokenImageKeys((prev) => ({
+                                            ...prev,
+                                            [item.id]: true,
+                                          }))
+                                        }
+                                        className="max-h-96 w-full cursor-zoom-in rounded-lg bg-black/35 object-contain"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setHistoryZoomActualPixels(true);
+                                          setHistoryZoomItem({
+                                            url: item.signedUrl!,
+                                            label: `${job.model} #${item.itemIndex + 1}`,
+                                            width: item.actualWidth,
+                                            height: item.actualHeight,
+                                            mimeType: item.mimeType,
+                                          });
+                                        }}
+                                        className="absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded-md border border-white/20 bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur hover:bg-indigo-600"
+                                      >
+                                        <ZoomIn className="h-3 w-3" />
+                                        {item.actualWidth && item.actualHeight
+                                          ? `${item.actualWidth}×${item.actualHeight}`
+                                          : locale === "vi"
+                                            ? "Soi nét 1:1"
+                                            : "Zoom 1:1"}
+                                      </button>
+                                    </div>
                                   )}
                                   <div className="mt-1.5 flex flex-wrap gap-1">
                                     <a
                                       href={buildDownloadHref(item.signedUrl!)}
-                                      download={`studio-${job.id.slice(0, 8)}-${item.itemIndex + 1}.${item.mimeType?.startsWith("video/") ? "mp4" : "png"}`}
+                                      download={`studio-${job.id.slice(0, 8)}-${item.itemIndex + 1}.${
+                                        item.mimeType?.startsWith("video/")
+                                          ? "mp4"
+                                          : item.mimeType === "image/jpeg"
+                                            ? "jpg"
+                                            : "png"
+                                      }`}
                                       className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5"
                                     >
                                       <Download className="h-3 w-3" />
@@ -2949,6 +2999,105 @@ export default function HistoryPage() {
           </div>
         )}
       </div>
+
+      {/* Full-Resolution 1:1 Actual-Pixel Zoom Lightbox for History Images */}
+      {historyZoomItem && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col bg-black/92 backdrop-blur-sm"
+          onClick={() => setHistoryZoomItem(null)}
+        >
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 bg-black/70 px-4 py-2.5 text-xs text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">{historyZoomItem.label}</span>
+              {historyZoomItem.width && historyZoomItem.height && (
+                <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-300">
+                  {historyZoomItem.width}×{historyZoomItem.height}px
+                </span>
+              )}
+              {historyZoomItem.mimeType && (
+                <span className="rounded-md bg-white/10 px-2 py-0.5 font-mono text-[10px] uppercase text-slate-300">
+                  {historyZoomItem.mimeType.replace("image/", "")}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setHistoryZoomActualPixels((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                  historyZoomActualPixels
+                    ? "border-emerald-400 bg-emerald-600 text-white"
+                    : "border-white/20 bg-white/10 text-white hover:bg-white/20"
+                }`}
+              >
+                {historyZoomActualPixels ? (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <ZoomIn className="h-3.5 w-3.5" />
+                )}
+                {historyZoomActualPixels
+                  ? locale === "vi"
+                    ? "Đang xem Pixel gốc 1:1 (100%) — Bấm để vừa khung"
+                    : "Viewing 1:1 Actual Pixels (100%) — Fit Screen"
+                  : locale === "vi"
+                    ? "Phóng đại Pixel gốc 1:1 (100%)"
+                    : "Zoom 1:1 Actual Pixels (100%)"}
+              </button>
+
+              <a
+                href={buildDownloadHref(historyZoomItem.url)}
+                download={`studio-hd.${
+                  historyZoomItem.mimeType === "image/jpeg" ? "jpg" : "png"
+                }`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {locale === "vi" ? "Tải file gốc không nén" : "Download Original"}
+              </a>
+
+              <button
+                type="button"
+                onClick={() => setHistoryZoomItem(null)}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex flex-1 items-start justify-center overflow-auto p-4"
+            onClick={() => setHistoryZoomItem(null)}
+          >
+            <img
+              src={historyZoomItem.url}
+              alt={historyZoomItem.label}
+              onClick={(e) => {
+                e.stopPropagation();
+                setHistoryZoomActualPixels((v) => !v);
+              }}
+              style={
+                historyZoomActualPixels && historyZoomItem.width
+                  ? {
+                      width: `${historyZoomItem.width}px`,
+                      maxWidth: "none",
+                      height: "auto",
+                    }
+                  : undefined
+              }
+              className={
+                historyZoomActualPixels
+                  ? "cursor-zoom-out rounded shadow-2xl"
+                  : "max-h-[86vh] max-w-[94vw] cursor-zoom-in rounded object-contain shadow-2xl"
+              }
+            />
+          </div>
+        </div>
+      )}
     </StudioShell>
   );
 }

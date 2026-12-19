@@ -33,9 +33,11 @@ export interface UploadedStudioAsset {
  */
 export const DIRECT_UPLOAD_MAX_BYTES = Math.floor(3.2 * 1024 * 1024);
 export const UPLOAD_CHUNK_SIZE_BYTES = Math.floor(2.2 * 1024 * 1024);
+/** Keep native PNG/JPEG/WebP references up to 8 MB 100% byte-identical (chunk-uploaded when > 3.2 MB) so facial skin pores & garment weave lose zero sharpness */
+const MAX_LOSSLESS_PASSTHROUGH_NATIVE_BYTES = 8 * 1024 * 1024;
 const MAX_UPLOAD_BYTES_AFTER_OPTIMIZE = 20 * 1024 * 1024;
 const MAX_RAW_LOCAL_IMAGE_BYTES = 45 * 1024 * 1024;
-const MAX_OPTIMIZED_IMAGE_DIMENSION = 3072;
+const MAX_OPTIMIZED_IMAGE_DIMENSION = 4096;
 const SERVER_NATIVE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export async function readApiJson<T>(
@@ -182,7 +184,11 @@ export async function prepareImageFileForUpload(
   const isNativeMime = requirePngOrJpeg
     ? file.type === "image/png" || file.type === "image/jpeg"
     : SERVER_NATIVE_MIMES.has(file.type);
-  if (isNativeMime && file.size > 0 && file.size <= DIRECT_UPLOAD_MAX_BYTES) {
+  if (
+    isNativeMime &&
+    file.size > 0 &&
+    file.size <= MAX_LOSSLESS_PASSTHROUGH_NATIVE_BYTES
+  ) {
     return file;
   }
 
@@ -241,20 +247,20 @@ export async function prepareImageFileForUpload(
       ctx.fillStyle = "#11131a";
       ctx.fillRect(0, 0, targetWidth, targetHeight);
       ctx.restore();
-      outBlob = await canvasToBlob(canvas, "image/jpeg", 0.93);
+      outBlob = await canvasToBlob(canvas, "image/jpeg", 0.95);
       outExt = "jpg";
     } else {
       // WebP preserves full alpha transparency (essential for outfit cutouts) at ~10x smaller size than PNG
-      outBlob = await canvasToBlob(canvas, "image/webp", 0.92);
+      outBlob = await canvasToBlob(canvas, "image/webp", 0.95);
       outExt = "webp";
 
       if (!outBlob || outBlob.type !== "image/webp") {
-        outBlob = await canvasToBlob(canvas, "image/jpeg", 0.92);
+        outBlob = await canvasToBlob(canvas, "image/jpeg", 0.95);
         outExt = "jpg";
       }
 
-      if (outBlob && outBlob.size > DIRECT_UPLOAD_MAX_BYTES) {
-        const compactBlob = await canvasToBlob(canvas, "image/webp", 0.84);
+      if (outBlob && outBlob.size > MAX_LOSSLESS_PASSTHROUGH_NATIVE_BYTES) {
+        const compactBlob = await canvasToBlob(canvas, "image/webp", 0.9);
         if (compactBlob && compactBlob.type === "image/webp" && compactBlob.size < outBlob.size) {
           outBlob = compactBlob;
           outExt = "webp";

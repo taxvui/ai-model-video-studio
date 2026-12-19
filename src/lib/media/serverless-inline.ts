@@ -82,11 +82,11 @@ export function resolveProviderVideoProxyUrl(
 }
 
 /**
- * Maximum image binary size (6 MB) embedded as base64 fallback inside
+ * Maximum image binary size (15 MB) embedded as base64 fallback inside
  * `user_assets.metadata.inlineBase64` when running on serverless platforms
- * with per-Lambda ephemeral `local-fs` (`/tmp`) storage.
+ * with per-Lambda ephemeral `local-fs` (`/tmp`) storage — sized to preserve full 4K PNGs.
  */
-export const MAX_INLINE_SERVERLESS_IMAGE_BYTES = 6 * 1024 * 1024;
+export const MAX_INLINE_SERVERLESS_IMAGE_BYTES = 15 * 1024 * 1024;
 
 export function shouldEmbedInlineServerlessMedia(
   storageName: string,
@@ -164,7 +164,7 @@ export function extractInlineAssetDataUrl(
 }
 
 export const InlineAssetPayloadSchema = z.object({
-  dataUrl: z.string().min(24).max(10 * 1024 * 1024),
+  dataUrl: z.string().min(24).max(24 * 1024 * 1024),
   label: z.string().max(160).optional(),
   kind: z
     .enum([

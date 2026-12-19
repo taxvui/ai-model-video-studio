@@ -9,11 +9,14 @@ import {
   Lightbulb,
   Loader2,
   Lock,
+  Maximize2,
   RefreshCw,
   Sparkles,
   Upload,
   Video,
   Wand2,
+  X,
+  ZoomIn,
 } from "lucide-react";
 import { StudioShell } from "@/components/layout/StudioShell";
 import { useStudio } from "@/components/providers/StudioProvider";
@@ -96,12 +99,20 @@ export default function ImageStudioPage() {
     }>
   >([]);
 
-  // Step 5 & 6 parameters
+  // Step 5 & 6 parameters (default 4K Ultra-Sharp so full-body faces & fabric weave render at ~3072x5504 / 4096x4096)
   const [model, setModel] = useState("gemini-3-pro-image");
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>("9:16");
-  const [resolution, setResolution] = useState<ImageResolution>("2K");
+  const [resolution, setResolution] = useState<ImageResolution>("4K");
   const [outputCount, setOutputCount] = useState<number>(1);
   const [seriesMode, setSeriesMode] = useState(false);
+  const [zoomLightboxItem, setZoomLightboxItem] = useState<{
+    url: string;
+    index: number;
+    width: number | null;
+    height: number | null;
+    mimeType: string | null;
+  } | null>(null);
+  const [zoomActualPixels, setZoomActualPixels] = useState(false);
 
   const [scene, setScene] = useState(
     "Modern sunlit architectural studio with warm limestone textures"
@@ -113,12 +124,16 @@ export default function ImageStudioPage() {
   const [realismLevel, setRealismLevel] = useState<
     "photorealistic" | "hyperreal" | "editorial_film"
   >("photorealistic");
-  const [lighting, setLighting] = useState("Soft diffused commercial key light + subtle rim light");
+  const [lighting, setLighting] = useState(
+    "Crisp commercial studio strobe key light + subtle rim light (zero motion blur)"
+  );
   const [cameraAngle, setCameraAngle] = useState("match_pose_reference");
   const [lens, setLens] = useState("auto_by_pose");
-  const [depthOfField, setDepthOfField] = useState("shallow natural optical bokeh");
+  const [depthOfField, setDepthOfField] = useState(
+    "f/8 tack-sharp full-subject commercial focus, subtle clean background separation"
+  );
   const [negativePrompt, setNegativePrompt] = useState(
-    "short stature, stubby legs, short legs, oversized head, chibi proportions, squat body, extra fingers, deformed hands, distorted product label, watermarks, plastic skin, mannequin joints, sketch lines"
+    "blurry, out-of-focus subject, soft focus, motion blur, low resolution, JPEG artifacts, waxy airbrushed plastic skin, smudged facial details, blurred fabric weave, short stature, stubby legs, short legs, oversized head, chibi proportions, squat body, extra fingers, deformed hands, distorted product label, watermarks, mannequin joints, sketch lines"
   );
   const [autoVariations, setAutoVariations] = useState(false);
   const [poseLock, setPoseLock] = useState(true);
@@ -691,11 +706,40 @@ export default function ImageStudioPage() {
               className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2"
             >
               {item.signedUrl ? (
-                <img
-                  src={item.signedUrl}
-                  alt={`Result ${item.itemIndex + 1}`}
-                  className="w-full rounded-lg bg-black/25 object-contain"
-                />
+                <div className="group relative">
+                  <img
+                    src={item.signedUrl}
+                    alt={`Result ${item.itemIndex + 1}`}
+                    onClick={() => {
+                      setZoomActualPixels(false);
+                      setZoomLightboxItem({
+                        url: item.signedUrl!,
+                        index: item.itemIndex + 1,
+                        width: item.actualWidth,
+                        height: item.actualHeight,
+                        mimeType: item.mimeType,
+                      });
+                    }}
+                    className="w-full cursor-zoom-in rounded-lg bg-black/25 object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoomActualPixels(true);
+                      setZoomLightboxItem({
+                        url: item.signedUrl!,
+                        index: item.itemIndex + 1,
+                        width: item.actualWidth,
+                        height: item.actualHeight,
+                        mimeType: item.mimeType,
+                      });
+                    }}
+                    className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-lg border border-white/20 bg-black/75 px-2 py-1 text-[10px] font-semibold text-white backdrop-blur hover:bg-indigo-600"
+                  >
+                    <ZoomIn className="h-3 w-3" />
+                    {locale === "vi" ? "Soi nét 1:1" : "Zoom 1:1"}
+                  </button>
+                </div>
               ) : (
                 <div className="flex h-40 items-center justify-center text-xs text-[var(--text-secondary)]">
                   {item.status === "failed" ? (
@@ -751,7 +795,9 @@ export default function ImageStudioPage() {
                     </button>
                     <a
                       href={buildDownloadHref(item.signedUrl)}
-                      download={`gemini-${activeJob.job.id.slice(0, 8)}-${item.itemIndex + 1}.png`}
+                      download={`${activeEngine}-${activeJob.job.id.slice(0, 8)}-${item.itemIndex + 1}.${
+                        item.mimeType === "image/jpeg" ? "jpg" : "png"
+                      }`}
                       className="col-span-2 inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] hover:bg-[var(--bg-surface)]"
                     >
                       <Download className="h-3 w-3" />
@@ -972,7 +1018,7 @@ export default function ImageStudioPage() {
               Kling AI Image (4.0 Omni / 3.0 / 2.1 / 1.5)
             </button>
           </div>
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-[var(--text-secondary)]">Model:</span>
             <select
               value={model}
@@ -985,6 +1031,38 @@ export default function ImageStudioPage() {
                 </option>
               ))}
             </select>
+
+            <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
+              {(["2K", "4K", "8K"] as const)
+                .filter((r) => cap.supportedResolutions.includes(r))
+                .map((rOpt) => (
+                  <button
+                    key={rOpt}
+                    type="button"
+                    onClick={() => setResolution(rOpt)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      resolution === rOpt
+                        ? "bg-emerald-600 text-white shadow-sm"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                    title={
+                      rOpt === "4K"
+                        ? locale === "vi"
+                          ? "4K Siêu Nét (~3072×5504px / 4096×4096px) — Khuyên dùng cho ảnh người mẫu toàn thân"
+                          : "4K Ultra-Sharp (~3072×5504px) — Recommended for full-body models"
+                        : undefined
+                    }
+                  >
+                    {rOpt === "4K"
+                      ? locale === "vi"
+                        ? "4K Siêu Nét"
+                        : "4K Ultra"
+                      : rOpt === "2K"
+                        ? "2K HD"
+                        : "8K"}
+                  </button>
+                ))}
+            </div>
           </div>
         </div>
 
@@ -1590,17 +1668,17 @@ export default function ImageStudioPage() {
                 >
                   <option value="auto_by_pose">
                     {locale === "vi"
-                      ? "Tự động theo khung hình Tư thế (35mm–50mm toàn thân / không cắt chân)"
-                      : "Auto-matched to Pose framing (35mm–50mm full-body / no leg crop)"}
+                      ? "Tự động Medium-Format f/8 siêu nét theo Tư thế (35mm–50mm toàn thân)"
+                      : "Auto Medium-Format f/8 Tack-Sharp matched to Pose (35mm–50mm full-body)"}
                   </option>
-                  <option value="35mm f/1.8 wide-normal full-frame prime">
-                    35mm f/1.8 Full-Body / Environmental
+                  <option value="35mm medium-format f/8 full-frame studio prime">
+                    35mm f/8 Full-Body Tack-Sharp Studio Prime
                   </option>
-                  <option value="50mm f/1.8 standard natural perspective prime">
-                    50mm f/1.8 Standard Natural Perspective
+                  <option value="50mm medium-format f/8 commercial studio prime">
+                    50mm f/8 Commercial Ultra-Sharp Prime
                   </option>
-                  <option value="85mm f/2.0 portrait prime">
-                    85mm f/2.0 Close-up / Portrait Only
+                  <option value="85mm medium-format f/5.6 high-acuity portrait prime">
+                    85mm f/5.6 High-Acuity Close-up Portrait Prime
                   </option>
                 </select>
               </div>
@@ -1714,11 +1792,22 @@ export default function ImageStudioPage() {
                         }`}
                       >
                         {resOpt}
+                        {resOpt === "Auto" ? " (2K)" : ""}
+                        {resOpt === "4K" && supported
+                          ? locale === "vi"
+                            ? " · Siêu nét ⭐"
+                            : " · Ultra ⭐"
+                          : ""}
                         {resOpt === "8K" && !supported ? " (Nano Banana 3 only)" : ""}
                       </button>
                     );
                   })}
                 </div>
+                <p className="mt-1.5 text-[11px] text-emerald-300/90">
+                  {locale === "vi"
+                    ? "Mẹo độ nét: Với ảnh người mẫu toàn thân (9:16 / 3:4), nên giữ mức 4K Siêu Nét (~3072×5504px) để khuôn mặt, mắt, tóc và chi tiết vải sắc nét gấp 4 lần so với 2K và gấp 16 lần so với 1K."
+                    : "Sharpness tip: For full-body 9:16 / 3:4 shots, use 4K Ultra (~3072×5504px) for 4× sharper facial & garment micro-detail than 2K."}
+                </p>
               </div>
 
               <label className="flex items-center gap-2 text-xs font-semibold">
@@ -1879,6 +1968,109 @@ export default function ImageStudioPage() {
           void submitImageGeneration();
         }}
       />
+
+      {/* Full-Resolution 1:1 Actual-Pixel Zoom Lightbox */}
+      {zoomLightboxItem && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col bg-black/92 backdrop-blur-sm"
+          onClick={() => setZoomLightboxItem(null)}
+        >
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 bg-black/70 px-4 py-2.5 text-xs text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">
+                {locale === "vi"
+                  ? `Ảnh gốc độ phân giải cao #${zoomLightboxItem.index}`
+                  : `Full-Resolution Output #${zoomLightboxItem.index}`}
+              </span>
+              {zoomLightboxItem.width && zoomLightboxItem.height && (
+                <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-300">
+                  {zoomLightboxItem.width}×{zoomLightboxItem.height}px
+                </span>
+              )}
+              {zoomLightboxItem.mimeType && (
+                <span className="rounded-md bg-white/10 px-2 py-0.5 font-mono text-[10px] uppercase text-slate-300">
+                  {zoomLightboxItem.mimeType.replace("image/", "")}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setZoomActualPixels((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
+                  zoomActualPixels
+                    ? "border-emerald-400 bg-emerald-600 text-white"
+                    : "border-white/20 bg-white/10 text-white hover:bg-white/20"
+                }`}
+              >
+                {zoomActualPixels ? (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <ZoomIn className="h-3.5 w-3.5" />
+                )}
+                {zoomActualPixels
+                  ? locale === "vi"
+                    ? "Đang xem Pixel gốc 1:1 (100%) — Bấm để vừa khung"
+                    : "Viewing 1:1 Actual Pixels (100%) — Fit Screen"
+                  : locale === "vi"
+                    ? "Phóng đại Pixel gốc 1:1 (100%)"
+                    : "Zoom 1:1 Actual Pixels (100%)"}
+              </button>
+
+              <a
+                href={buildDownloadHref(zoomLightboxItem.url)}
+                download={`studio-hd-${zoomLightboxItem.index}.${
+                  zoomLightboxItem.mimeType === "image/jpeg" ? "jpg" : "png"
+                }`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {locale === "vi" ? "Tải file gốc không nén" : "Download Original"}
+              </a>
+
+              <button
+                type="button"
+                onClick={() => setZoomLightboxItem(null)}
+                className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex flex-1 items-start justify-center overflow-auto p-4"
+            onClick={() => setZoomLightboxItem(null)}
+          >
+            <img
+              src={zoomLightboxItem.url}
+              alt={`Full resolution #${zoomLightboxItem.index}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomActualPixels((v) => !v);
+              }}
+              style={
+                zoomActualPixels && zoomLightboxItem.width
+                  ? {
+                      width: `${zoomLightboxItem.width}px`,
+                      maxWidth: "none",
+                      height: "auto",
+                    }
+                  : undefined
+              }
+              className={
+                zoomActualPixels
+                  ? "cursor-zoom-out rounded shadow-2xl"
+                  : "max-h-[86vh] max-w-[94vw] cursor-zoom-in rounded object-contain shadow-2xl"
+              }
+            />
+          </div>
+        </div>
+      )}
     </StudioShell>
   );
 }
