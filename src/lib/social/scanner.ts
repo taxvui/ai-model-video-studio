@@ -1,5 +1,6 @@
 import type { AtlasAssetRecord, SocialPlatform, SocialVideoRecord } from "@/lib/db/types";
 import {
+  buildSafeOutboundHref,
   FACEBOOK_HOST_SUFFIXES,
   INSTAGRAM_HOST_SUFFIXES,
   SOCIAL_MEDIA_HOST_SUFFIXES,
@@ -253,17 +254,26 @@ export function parseSocialBatchInput(
   return out;
 }
 
+const ESCAPE_TOKEN_MAP: Record<string, string> = {
+  "\\u0026": "&",
+  "\\u0025": "%",
+  "\\u003d": "=",
+  "\\u002f": "/",
+  "\\/": "/",
+  "&amp;": "&",
+  "&#x26;": "&",
+  "&#38;": "&",
+  "&quot;": '"',
+};
+
 export function decodeHtmlAndJsonEscapes(raw: string): string {
+  // Single-pass token replacement prevents double-unescaping (e.g. `\u0026quot;` or `&amp;quot;`
+  // turns into `&quot;` rather than being decoded twice into `"`).
   return raw
-    .replace(/\\u0026/gi, "&")
-    .replace(/\\u0025/gi, "%")
-    .replace(/\\u003d/gi, "=")
-    .replace(/\\u002f/gi, "/")
-    .replace(/\\\//g, "/")
-    .replace(/&amp;/gi, "&")
-    .replace(/&#x26;/gi, "&")
-    .replace(/&#38;/gi, "&")
-    .replace(/&quot;/gi, '"')
+    .replace(
+      /\\u0026|\\u0025|\\u003d|\\u002f|\\\/|&(?:amp|#x26|#38|quot);/gi,
+      (token) => ESCAPE_TOKEN_MAP[token.toLowerCase()] ?? token
+    )
     .trim();
 }
 
@@ -376,7 +386,7 @@ async function fetchFollowingSafeRedirects(
   let currentUrl = rawUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
-    const safeUrl = validateSafeOutboundUrl(currentUrl, {
+    const safeHref = buildSafeOutboundHref(currentUrl, {
       extraAllowedHosts: [...SOCIAL_MEDIA_HOST_SUFFIXES],
       isDevelopment,
       allowHttpInDev: isDevelopment,
@@ -394,7 +404,7 @@ async function fetchFollowingSafeRedirects(
         ...(fetchOpts.omitReferer ? {} : { Referer: buildRefererForPlatform(platform) }),
         ...extraHeaders,
       };
-      res = await fetchImpl(safeUrl.toString(), {
+      res = await fetchImpl(safeHref, {
         method: "GET",
         redirect: "manual",
         signal: controller.signal,
@@ -409,12 +419,12 @@ async function fetchFollowingSafeRedirects(
       if (!loc) {
         throw new Error("Upstream redirect missing Location header.");
       }
-      currentUrl = new URL(loc, safeUrl).toString();
+      currentUrl = new URL(loc, safeHref).toString();
       continue;
     }
 
     const contentType = res.headers.get("content-type") ?? "";
-    const directKind = inferDirectMediaKind(safeUrl.toString(), contentType);
+    const directKind = inferDirectMediaKind(safeHref, contentType);
     if (directKind) {
       // Cancel body stream immediately so ZERO image/video binary data is downloaded!
       try {
@@ -423,7 +433,7 @@ async function fetchFollowingSafeRedirects(
         // ignore
       }
       return {
-        finalUrl: safeUrl.toString(),
+        finalUrl: safeHref,
         status: res.status,
         contentType,
         text: "",
@@ -435,7 +445,7 @@ async function fetchFollowingSafeRedirects(
       buf.byteLength > MAX_HTML_BYTES ? buf.slice(0, MAX_HTML_BYTES) : buf;
     const text = new TextDecoder("utf-8", { fatal: false }).decode(clipped);
     return {
-      finalUrl: safeUrl.toString(),
+      finalUrl: safeHref,
       status: res.status,
       contentType,
       text,
@@ -1440,7 +1450,7 @@ async function scanTikTokChannelByHandle(
         secUid,
         type: "1",
       });
-      const safeApiUrl = validateSafeOutboundUrl(
+      const safeApiHref = buildSafeOutboundHref(
         `${TIKTOK_CREATOR_ITEM_LIST_URL}?${qs.toString()}`,
         {
           extraAllowedHosts: [...TIKTOK_HOST_SUFFIXES],
@@ -1459,7 +1469,7 @@ async function scanTikTokChannelByHandle(
       const timer = setTimeout(() => controller.abort(), 12_000);
       let listJson: CreatorItemListPayload | null = null;
       try {
-        const res = await fetchImpl(safeApiUrl.toString(), {
+        const res = await fetchImpl(safeApiHref, {
           method: "GET",
           signal: controller.signal,
           headers: {

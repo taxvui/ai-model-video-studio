@@ -6,8 +6,10 @@ const TINY_PNG_DATA_URI =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 async function signInAsAdmin(page: Page) {
-  await page.goto("/login");
-  await page.locator('input[type="email"]').fill(ADMIN_EMAIL);
+  await page.goto("/login", { waitUntil: "networkidle" });
+  const emailInput = page.locator('input[type="email"]');
+  await emailInput.fill(ADMIN_EMAIL);
+  await expect(emailInput).toHaveValue(ADMIN_EMAIL);
   await page.locator('input[type="password"]').fill(ADMIN_PASS);
   await page.locator('button[type="submit"]').click();
   await expect(page).toHaveURL(/\/$/);

@@ -145,6 +145,7 @@ function isPrivateOrReservedHost(hostname: string, allowLocalhost: boolean): boo
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
     lower === "localhost" ||
+    lower === "127.0.0.1" ||
     lower.endsWith(".localhost") ||
     lower.endsWith(".local") ||
     lower.endsWith(".internal")
@@ -164,16 +165,43 @@ function isPrivateOrReservedHost(hostname: string, allowLocalhost: boolean): boo
   return false;
 }
 
+const SAFE_HOSTNAME_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789-.";
+const MAX_SSRF_REDIRECT_HOPS = 5;
+
+function reconstructUntaintedHostname(validatedLowerHost: string): string {
+  if (!validatedLowerHost || validatedLowerHost.length > 253) {
+    throw new Error("Invalid hostname length");
+  }
+  let clean = "";
+  for (let i = 0; i < validatedLowerHost.length; i += 1) {
+    const idx = SAFE_HOSTNAME_ALPHABET.indexOf(validatedLowerHost[i]);
+    if (idx < 0) {
+      throw new Error(`Disallowed character in hostname: ${validatedLowerHost}`);
+    }
+    clean += SAFE_HOSTNAME_ALPHABET[idx];
+  }
+  if (
+    clean.startsWith(".") ||
+    clean.endsWith(".") ||
+    clean.startsWith("-") ||
+    clean.endsWith("-") ||
+    clean.includes("..")
+  ) {
+    throw new Error(`Malformed hostname: ${clean}`);
+  }
+  return clean;
+}
+
 export interface SafeUrlOptions {
   extraAllowedHosts?: string[];
   allowHttpInDev?: boolean;
   isDevelopment?: boolean;
 }
 
-export function validateSafeOutboundUrl(
+export function buildSafeOutboundHref(
   rawUrl: string,
   options: SafeUrlOptions = {}
-): URL {
+): string {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -192,8 +220,22 @@ export function validateSafeOutboundUrl(
   }
 
   const hostname = parsed.hostname.toLowerCase();
-  if (isPrivateOrReservedHost(hostname, isDev && allowHttp)) {
+  const allowLocalDevPort =
+    isDev && allowHttp && (hostname === "localhost" || hostname === "127.0.0.1");
+  if (isPrivateOrReservedHost(hostname, allowLocalDevPort)) {
     throw new Error(`Blocked private or internal host: ${hostname}`);
+  }
+
+  let untaintedPort = "";
+  if (parsed.port !== "") {
+    if (!allowLocalDevPort) {
+      throw new Error(`Disallowed non-standard outbound port: ${parsed.port}`);
+    }
+    const portNum = Number.parseInt(parsed.port, 10);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error(`Invalid port number: ${parsed.port}`);
+    }
+    untaintedPort = `:${portNum}`;
   }
 
   const allowlist = [
@@ -208,7 +250,21 @@ export function validateSafeOutboundUrl(
     throw new Error(`Host is not in the permitted media allowlist: ${hostname}`);
   }
 
-  return parsed;
+  // Reconstruct protocol + host + port strictly from untainted constants so no user taint
+  // can ever control the request origin, and strip leading slashes/backslashes on pathname.
+  const safeProtocol = parsed.protocol === "http:" ? "http:" : "https:";
+  const untaintedHost = reconstructUntaintedHostname(hostname);
+  const safeOriginWithSlash = `${safeProtocol}//${untaintedHost}${untaintedPort}/`;
+  const cleanPathname = parsed.pathname.replace(/^[/\\]+/, "");
+
+  return `${safeOriginWithSlash}${cleanPathname}${parsed.search}${parsed.hash}`;
+}
+
+export function validateSafeOutboundUrl(
+  rawUrl: string,
+  options: SafeUrlOptions = {}
+): URL {
+  return new URL(buildSafeOutboundHref(rawUrl, options));
 }
 
 export async function ssrfSafeFetch(
@@ -216,41 +272,46 @@ export async function ssrfSafeFetch(
   init: RequestInit = {},
   options: SafeUrlOptions & { maxBytes?: number; timeoutMs?: number } = {}
 ): Promise<Response> {
-  const safeUrl = validateSafeOutboundUrl(rawUrl, options);
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? 60_000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(safeUrl.toString(), {
-      ...init,
-      redirect: "manual",
-      signal: init.signal ?? controller.signal,
-    });
-
-    if (res.status >= 300 && res.status < 400) {
-      const loc = res.headers.get("location");
-      if (!loc) {
-        throw new Error("Redirect response missing Location header");
-      }
-      const nextUrl = new URL(loc, safeUrl).toString();
-      validateSafeOutboundUrl(nextUrl, options);
-      return await fetch(nextUrl, {
+    let candidateUrl = rawUrl;
+    for (let hop = 0; hop <= MAX_SSRF_REDIRECT_HOPS; hop += 1) {
+      const safeHref = buildSafeOutboundHref(candidateUrl, options);
+      const res = await fetch(safeHref, {
         ...init,
-        redirect: "error",
+        redirect: "manual",
         signal: init.signal ?? controller.signal,
       });
-    }
 
-    const contentLengthHeader = res.headers.get("content-length");
-    if (options.maxBytes && contentLengthHeader) {
-      const size = Number.parseInt(contentLengthHeader, 10);
-      if (Number.isFinite(size) && size > options.maxBytes) {
-        throw new Error(`Remote payload exceeds max allowed size (${size} > ${options.maxBytes})`);
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get("location");
+        if (!loc) {
+          throw new Error("Redirect response missing Location header");
+        }
+        if (hop === MAX_SSRF_REDIRECT_HOPS) {
+          throw new Error("Too many outbound redirects");
+        }
+        candidateUrl = new URL(loc, safeHref).toString();
+        continue;
       }
+
+      const contentLengthHeader = res.headers.get("content-length");
+      if (options.maxBytes && contentLengthHeader) {
+        const size = Number.parseInt(contentLengthHeader, 10);
+        if (Number.isFinite(size) && size > options.maxBytes) {
+          throw new Error(
+            `Remote payload exceeds max allowed size (${size} > ${options.maxBytes})`
+          );
+        }
+      }
+
+      return res;
     }
 
-    return res;
+    throw new Error("Too many outbound redirects");
   } finally {
     clearTimeout(timer);
   }

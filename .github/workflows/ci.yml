@@ -6,9 +6,14 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       APP_ENV: test
       AUTH_SECRET: ci-mock-auth-secret-not-for-production

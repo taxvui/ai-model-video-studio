@@ -27,7 +27,11 @@ import { sha256Hex } from "@/lib/security/crypto";
 import { sanitizeForLog } from "@/lib/security/logger";
 import { verifyUserOwnedReferences } from "@/lib/security/ownership";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { validateSafeOutboundUrl } from "@/lib/security/ssrf";
+import {
+  buildSafeOutboundHref,
+  validateSafeOutboundUrl,
+} from "@/lib/security/ssrf";
+import { decodeHtmlAndJsonEscapes } from "@/lib/social/scanner";
 import { getStorageProvider } from "@/lib/storage";
 import { createLocalFsStorageProvider } from "@/lib/storage/local-fs-provider";
 import { evaluateDeployPreflight } from "../../scripts/deploy-check.mjs";
@@ -49,6 +53,43 @@ describe("Security Controls", () => {
     expect(() =>
       validateSafeOutboundUrl("https://cdn.klingai.com/videos/output.mp4")
     ).not.toThrow();
+
+    // Non-standard ports on allowlisted hosts must be blocked to prevent port-scanning SSRF
+    expect(() =>
+      buildSafeOutboundHref("https://cdn.klingai.com:8443/videos/output.mp4")
+    ).toThrow(/port/i);
+
+    // Leading double-slashes on pathname are normalized safely under the trusted origin
+    expect(
+      buildSafeOutboundHref(
+        "https://cdn.klingai.com//videos/output.mp4?sig=abc%2B123&exp=999"
+      )
+    ).toBe("https://cdn.klingai.com/videos/output.mp4?sig=abc%2B123&exp=999");
+
+    // Localhost HTTP custom port allowed strictly when both isDevelopment and allowHttpInDev are true
+    expect(
+      buildSafeOutboundHref("http://127.0.0.1:8788/mock/video.mp4", {
+        extraAllowedHosts: ["127.0.0.1"],
+        isDevelopment: true,
+        allowHttpInDev: true,
+      })
+    ).toBe("http://127.0.0.1:8788/mock/video.mp4");
+  });
+
+  it("prevents double-unescaping in decodeHtmlAndJsonEscapes (CodeQL js/double-escaping)", () => {
+    expect(
+      decodeHtmlAndJsonEscapes(
+        "https:\\/\\/video.xx.fbcdn.net\\/clip.mp4?oe=1\\u0026oh=2&amp;hd=1&#38;v=3&#x26;k=4"
+      )
+    ).toBe("https://video.xx.fbcdn.net/clip.mp4?oe=1&oh=2&hd=1&v=3&k=4");
+
+    // Nested escape sequences MUST NOT be decoded twice
+    expect(decodeHtmlAndJsonEscapes("\\u0026quot;hello&amp;quot;")).toBe(
+      "&quot;hello&quot;"
+    );
+    expect(decodeHtmlAndJsonEscapes("\\u0026amp;token\\u0026#38;id")).toBe(
+      "&amp;token&#38;id"
+    );
   });
 
   it("rejects non-image binary uploads masquerading as images", () => {
