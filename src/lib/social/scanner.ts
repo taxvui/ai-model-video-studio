@@ -7,13 +7,21 @@ import {
   validateSafeOutboundUrl,
 } from "@/lib/security/ssrf";
 
-export const MAX_SOCIAL_BATCH_URLS = 30;
+export const MAX_SOCIAL_BATCH_URLS = 60;
 const SCAN_CONCURRENCY = 4;
 const MAX_HTML_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECT_HOPS = 5;
 
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const TIKTOK_APP_USER_AGENT =
+  "com.zhiliaoapp.musically/300904 (2018111632; U; Android 10; en_US; Pixel 4; Build/QQ3A.200805.001; Cronet/58.0.2991.0)";
+const TIKTOK_MOBILE_USER_AGENT =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+const TIKTOK_BOT_USER_AGENT =
+  "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+const TIKTOK_AWEME_FEED_URL =
+  "https://api16-normal-useast5.tiktokv.us/aweme/v1/feed/";
 
 export interface ExtractedSocialImage {
   platform: SocialPlatform;
@@ -123,29 +131,104 @@ export function parseSocialBatchInput(
   rawInput: string | string[],
   maxUrls = MAX_SOCIAL_BATCH_URLS
 ): string[] {
-  const chunks = Array.isArray(rawInput)
-    ? rawInput
-    : rawInput.split(/[\r\n,\s]+/);
-
   const seen = new Set<string>();
   const out: string[] = [];
 
-  for (const raw of chunks) {
-    const trimmed = raw.trim().replace(/^[<"'(]+|[>"'),.;]+$/g, "");
-    if (!trimmed || !/^https?:\/\//i.test(trimmed)) continue;
+  const pushCleanUrl = (candidate: string) => {
+    if (out.length >= maxUrls) return;
+    const trimmed = candidate.trim().replace(/^[<"'(]+|[>"'),.;]+$/g, "");
+    if (!trimmed) return;
+
+    // Support bare 17-21 digit TikTok post IDs (e.g. "7523247020144889095")
+    if (/^7\d{16,20}$/.test(trimmed)) {
+      const synthesized = `https://www.tiktok.com/@tiktok/photo/${trimmed}`;
+      if (!seen.has(synthesized)) {
+        seen.add(synthesized);
+        out.push(synthesized);
+      }
+      return;
+    }
+
+    // Support @username shorthand for TikTok channel scan
+    if (/^@[A-Za-z0-9._]{2,40}$/.test(trimmed)) {
+      const profileUrl = `https://www.tiktok.com/${trimmed}`;
+      if (!seen.has(profileUrl)) {
+        seen.add(profileUrl);
+        out.push(profileUrl);
+      }
+      return;
+    }
+
+    if (!/^https?:\/\//i.test(trimmed)) return;
     try {
       const parsed = new URL(trimmed);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") continue;
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
       // Preserve exact query parameters (CDN signatures depend on exact query strings!)
       const normalized = parsed.toString();
       if (!seen.has(normalized)) {
         seen.add(normalized);
         out.push(normalized);
-        if (out.length >= maxUrls) break;
       }
     } catch {
       // ignore invalid token
     }
+  };
+
+  // Support pasting JSON array / object from TikTok Console Full-Channel Extractor script
+  if (typeof rawInput === "string") {
+    const trimmedAll = rawInput.trim();
+    if (trimmedAll.startsWith("[") || trimmedAll.startsWith("{")) {
+      try {
+        const parsedJson = JSON.parse(trimmedAll) as unknown;
+        const items: unknown[] = Array.isArray(parsedJson)
+          ? parsedJson
+          : Array.isArray((parsedJson as { videos?: unknown[] })?.videos)
+            ? ((parsedJson as { videos: unknown[] }).videos)
+            : Array.isArray((parsedJson as { itemList?: unknown[] })?.itemList)
+              ? ((parsedJson as { itemList: unknown[] }).itemList)
+              : [];
+        for (const entry of items) {
+          if (typeof entry === "string") {
+            pushCleanUrl(entry);
+          } else if (entry && typeof entry === "object") {
+            const obj = entry as Record<string, unknown>;
+            if (typeof obj.url === "string" && obj.url.trim()) {
+              pushCleanUrl(obj.url);
+            } else {
+              const id = String(obj.id ?? obj.aweme_id ?? "").trim();
+              if (/^\d{15,22}$/.test(id)) {
+                const authorObj = (obj.author ?? {}) as Record<string, unknown>;
+                const uname = String(
+                  obj.username ?? authorObj.uniqueId ?? "tiktok"
+                ).replace(/^@/, "");
+                const isPhoto =
+                  obj.mediaType === "image" ||
+                  Boolean(
+                    (obj.imagePost as { images?: unknown[] } | undefined)?.images
+                      ?.length
+                  );
+                pushCleanUrl(
+                  `https://www.tiktok.com/@${uname}/${isPhoto ? "photo" : "video"}/${id}`
+                );
+              }
+            }
+          }
+          if (out.length >= maxUrls) return out;
+        }
+        if (out.length > 0) return out;
+      } catch {
+        // Not valid JSON; proceed with standard URL token extraction
+      }
+    }
+  }
+
+  const chunks = Array.isArray(rawInput)
+    ? rawInput
+    : rawInput.split(/[\r\n,\s]+/);
+
+  for (const raw of chunks) {
+    pushCleanUrl(raw);
+    if (out.length >= maxUrls) break;
   }
   return out;
 }
@@ -374,6 +457,28 @@ function extractScriptJsonById(html: string, id: string): unknown | null {
   }
 }
 
+export function scoreTikTokImageUrl(url: string): number {
+  const low = url.toLowerCase();
+  let score = 0;
+  // Prefer uncompressed / native JPEG (`tplv-photomode-image.jpeg`, `noop.jpeg`, `tplv-photomode-image-v1`)
+  if (/tplv-photomode-image(?:-v\d+)?(?::q\d+)?\.jpe?g|noop\.jpe?g/i.test(low)) {
+    score += 130;
+  } else if (/\.jpe?g(\?|$)/i.test(low)) {
+    score += 100;
+  } else if (/\.png(\?|$)/i.test(low)) {
+    score += 90;
+  } else if (/\.webp(\?|$)/i.test(low)) {
+    score += 60;
+  } else if (/\.heic(\?|$)/i.test(low)) {
+    score -= 80;
+  }
+
+  if (/100x100|200x200|300x300|crop|q50|q60/i.test(low)) score -= 50;
+  else if (/shrink/i.test(low)) score -= 25;
+  if (/ow-skinny|uw-skinny|watermark/i.test(low)) score -= 70;
+  return score;
+}
+
 function pickBestTikTokUrlFromList(urls: unknown, isDev: boolean): string | null {
   if (!Array.isArray(urls)) return null;
   const valid: string[] = [];
@@ -384,11 +489,424 @@ function pickBestTikTokUrlFromList(urls: unknown, isDev: boolean): string | null
     }
   }
   if (valid.length === 0) return null;
-  // Prefer non-shrink / original lossless image or non-watermarked CDN mirror first
-  const lossless = valid.find(
-    (u) => !/shrink|100x100|200x200|300x300/i.test(u) && /\.(jpeg|jpg|png|webp|mp4)/i.test(u)
+  return [...valid].sort((a, b) => scoreTikTokImageUrl(b) - scoreTikTokImageUrl(a))[0];
+}
+
+function randomChars(alphabet: string, len: number): string {
+  const bytes = new Uint8Array(len);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < len; i += 1) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+function buildTikTokAwemeFeedQuery(awemeId: string): string {
+  const genDeviceId = () => `7${randomChars("0123456789", 18)}`;
+  return new URLSearchParams({
+    aweme_id: awemeId,
+    version_name: "1.1.9",
+    version_code: "2018111632",
+    build_number: "1.1.9",
+    device_id: genDeviceId(),
+    iid: genDeviceId(),
+    manifest_version_code: "2018111632",
+    update_version_code: "2018111632",
+    openudid: randomChars("0123456789abcdef", 16),
+    uuid: randomChars("0123456789", 16),
+    _rticket: String(Date.now() * 1000),
+    ts: String(Date.now()),
+    device_brand: "Google",
+    device_type: "Pixel 4",
+    device_platform: "android",
+    resolution: "1080*1920",
+    dpi: "420",
+    os_version: "10",
+    os_api: "29",
+    carrier_region: "US",
+    sys_region: "US",
+    region: "US",
+    timezone_name: "America/New_York",
+    timezone_offset: "-14400",
+    channel: "googleplay",
+    ac: "wifi",
+    mcc_mnc: "310260",
+    is_my_cn: "0",
+    ssmix: "a",
+    as: "a1qwert123",
+    cp: "cbfhckdckkde1",
+  }).toString();
+}
+
+interface AwemeImageVariant {
+  url_list?: string[];
+  width?: number;
+  height?: number;
+}
+
+interface AwemeFeedItem {
+  aweme_id?: string;
+  desc?: string;
+  author?: { unique_id?: string; nickname?: string };
+  image_post_info?: {
+    images?: Array<{
+      display_image?: AwemeImageVariant;
+      thumbnail?: AwemeImageVariant;
+      owner_watermark_image?: AwemeImageVariant;
+      user_watermark_image?: AwemeImageVariant;
+    }>;
+  };
+  video?: {
+    width?: number;
+    height?: number;
+    duration?: number;
+    play_addr?: { url_list?: string[]; width?: number; height?: number };
+    download_addr?: { url_list?: string[]; width?: number; height?: number };
+    origin_cover?: { url_list?: string[] };
+    cover?: { url_list?: string[] };
+    bit_rate?: Array<{
+      gear_name?: string;
+      bit_rate?: number;
+      play_addr?: { url_list?: string[]; width?: number; height?: number };
+    }>;
+  };
+}
+
+/**
+ * Queries official TikTok mobile feed (`aweme/v1/feed/`) to retrieve ALL slides
+ * (`image_post_info.images[]` up to 2160x2880 unwatermarked JPEG) or HD video streams.
+ */
+async function fetchTikTokAwemeV1Item(
+  awemeId: string,
+  fetchImpl: typeof fetch,
+  maxRounds = 3
+): Promise<AwemeFeedItem | null> {
+  for (let round = 0; round < maxRounds; round += 1) {
+    const controllers = [
+      new AbortController(),
+      new AbortController(),
+      new AbortController(),
+    ];
+    try {
+      const winner = await Promise.any(
+        controllers.map(async (ctrl) => {
+          const timer = setTimeout(() => ctrl.abort(), 5_000);
+          try {
+            const url = `${TIKTOK_AWEME_FEED_URL}?${buildTikTokAwemeFeedQuery(awemeId)}`;
+            const res = await fetchImpl(url, {
+              method: "OPTIONS",
+              headers: { "User-Agent": TIKTOK_APP_USER_AGENT },
+              signal: ctrl.signal,
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = (await res.json()) as {
+              status_code?: number;
+              aweme_list?: AwemeFeedItem[];
+            };
+            const found = data?.aweme_list?.find(
+              (entry) => String(entry?.aweme_id ?? "") === awemeId
+            );
+            if (!found) throw new Error("aweme_id not in batch");
+            return found;
+          } finally {
+            clearTimeout(timer);
+          }
+        })
+      );
+      controllers.forEach((c) => c.abort());
+      return winner;
+    } catch {
+      controllers.forEach((c) => c.abort());
+    }
+  }
+  return null;
+}
+
+interface TikWmApiData {
+  id?: string;
+  title?: string;
+  duration?: number;
+  hdplay?: string;
+  play?: string;
+  wmplay?: string;
+  origin_cover?: string;
+  cover?: string;
+  images?: string[];
+  author?: { unique_id?: string; nickname?: string };
+}
+
+/**
+ * Secondary fast public JSON resolver (`tikwm.com/api/?url=...&hd=1`) returning
+ * lossless original `~tplv-photomode-image.jpeg` URLs for ALL photo carousel slides
+ * and HD unwatermarked MP4 streams. Strictly passive JSON read (never bypasses challenges).
+ */
+async function fetchTikTokPublicJsonApi(
+  canonicalUrl: string,
+  fetchImpl: typeof fetch
+): Promise<TikWmApiData | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6_500);
+  try {
+    const apiUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(canonicalUrl)}&hd=1`;
+    const res = await fetchImpl(apiUrl, {
+      method: "GET",
+      headers: {
+        "User-Agent": TIKTOK_MOBILE_USER_AGENT,
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (!text.trim().startsWith("{")) return null;
+    const parsed = JSON.parse(text) as { code?: number; data?: TikWmApiData };
+    if (parsed?.code === 0 && parsed.data) {
+      return parsed.data;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractTikTokMediaFromAwemeAndPublicApi(
+  awemeId: string,
+  fallbackPostUrl: string,
+  awemeItem: AwemeFeedItem | null,
+  publicData: TikWmApiData | null,
+  opts: BatchSocialScanOptions
+): {
+  resolvedUrl: string;
+  images: ExtractedSocialImage[];
+  videos: ExtractedSocialVideo[];
+} | null {
+  const isDev = Boolean(opts.isDevelopment);
+  const authorHandle = (
+    awemeItem?.author?.unique_id ||
+    publicData?.author?.unique_id ||
+    /tiktok\.com\/@([^/?#]+)/i.exec(fallbackPostUrl)?.[1] ||
+    "tiktok_creator"
+  ).replace(/^@/, "");
+  const desc = decodeHtmlAndJsonEscapes(
+    String(awemeItem?.desc ?? publicData?.title ?? "").trim()
   );
-  return lossless ?? valid[0];
+  const tags = extractHashtags(desc);
+
+  // 1. Check ALL Photo Carousel Slides (`image_post_info.images` & `publicData.images`)
+  const awemeSlides = awemeItem?.image_post_info?.images ?? [];
+  const publicSlides = Array.isArray(publicData?.images) ? publicData!.images : [];
+  const slideCount = Math.max(awemeSlides.length, publicSlides.length);
+
+  if (slideCount > 0) {
+    const canonicalPhotoUrl = `https://www.tiktok.com/@${authorHandle}/photo/${awemeId}`;
+    const images: ExtractedSocialImage[] = [];
+    const padLen = slideCount >= 10 ? 2 : 2;
+
+    for (let idx = 0; idx < slideCount; idx += 1) {
+      const awSlide = awemeSlides[idx];
+      const pubUrl = sanitizeHttpMediaUrl(publicSlides[idx], isDev);
+
+      // Note: On TikTok aweme/v1/feed, `thumbnail` holds the full 2160x2880 unwatermarked image
+      // (`~tplv-photomode-image-v1:q70.jpeg`), while `display_image` is 1200x1600 (`2k-shrink`).
+      const cleanVariants: Array<{
+        url: string;
+        width: number | null;
+        height: number | null;
+        score: number;
+      }> = [];
+
+      if (pubUrl) {
+        cleanVariants.push({
+          url: pubUrl,
+          width:
+            typeof awSlide?.thumbnail?.width === "number"
+              ? awSlide.thumbnail.width
+              : typeof awSlide?.display_image?.width === "number"
+                ? awSlide.display_image.width
+                : null,
+          height:
+            typeof awSlide?.thumbnail?.height === "number"
+              ? awSlide.thumbnail.height
+              : typeof awSlide?.display_image?.height === "number"
+                ? awSlide.display_image.height
+                : null,
+          score: scoreTikTokImageUrl(pubUrl) + 25,
+        });
+      }
+
+      for (const variant of [
+        awSlide?.thumbnail,
+        awSlide?.display_image,
+        awSlide?.owner_watermark_image,
+      ]) {
+        if (!variant?.url_list) continue;
+        const bestVariantUrl = pickBestTikTokUrlFromList(variant.url_list, isDev);
+        if (!bestVariantUrl) continue;
+        const w = typeof variant.width === "number" ? variant.width : null;
+        const h = typeof variant.height === "number" ? variant.height : null;
+        const pixelBonus = w && h ? Math.min(40, Math.round((w * h) / 150_000)) : 0;
+        cleanVariants.push({
+          url: bestVariantUrl,
+          width: w,
+          height: h,
+          score: scoreTikTokImageUrl(bestVariantUrl) + pixelBonus,
+        });
+      }
+
+      if (cleanVariants.length === 0) continue;
+      cleanVariants.sort((a, b) => b.score - a.score);
+      const bestFull = cleanVariants[0];
+
+      // Use 1200x1600 display_image as lightweight gallery preview thumb when available
+      const previewThumb =
+        (awSlide?.display_image?.url_list
+          ? pickBestTikTokUrlFromList(awSlide.display_image.url_list, isDev)
+          : null) ?? bestFull.url;
+
+      const slideNo = String(idx + 1).padStart(padLen, "0");
+      const code =
+        slideCount > 1 ? `TT-${awemeId}-P${slideNo}` : `TT-${awemeId}`;
+
+      images.push({
+        platform: "tiktok",
+        externalCode: code,
+        title:
+          desc
+            ? `${desc.slice(0, 75)}${slideCount > 1 ? ` [${idx + 1}/${slideCount}]` : ""}`
+            : `TikTok @${authorHandle} · Ảnh ${idx + 1}/${slideCount}`,
+        subtitle: `@${authorHandle} · TikTok HD Photo ${idx + 1}/${slideCount}${
+          bestFull.width && bestFull.height
+            ? ` (${bestFull.width}×${bestFull.height})`
+            : ""
+        }`,
+        authorHandle,
+        sourcePostUrl: canonicalPhotoUrl,
+        remoteFullUrl: bestFull.url,
+        remoteThumbUrl: previewThumb,
+        width: bestFull.width,
+        height: bestFull.height,
+        tags,
+      });
+    }
+
+    if (images.length > 0) {
+      return {
+        resolvedUrl: canonicalPhotoUrl,
+        images,
+        videos: [],
+      };
+    }
+  }
+
+  // 2. Check HD Unwatermarked Video (`awemeItem.video` & `publicData.hdplay`/`play`)
+  let bestVideoUrl: string | null = null;
+  let bestWidth: number | null =
+    typeof awemeItem?.video?.width === "number" ? awemeItem.video.width : null;
+  let bestHeight: number | null =
+    typeof awemeItem?.video?.height === "number" ? awemeItem.video.height : null;
+  let bestBitrate = 0;
+  let qualityLabel = "HD";
+
+  if (Array.isArray(awemeItem?.video?.bit_rate)) {
+    for (const brEntry of awemeItem!.video!.bit_rate!) {
+      const candidate = pickBestTikTokUrlFromList(
+        brEntry.play_addr?.url_list,
+        isDev
+      );
+      if (!candidate) continue;
+      const w = brEntry.play_addr?.width ?? bestWidth ?? 0;
+      const h = brEntry.play_addr?.height ?? bestHeight ?? 0;
+      const br = brEntry.bit_rate ?? 0;
+      const pixels = w * h;
+      const curPixels = (bestWidth ?? 0) * (bestHeight ?? 0);
+      if (
+        !bestVideoUrl ||
+        pixels > curPixels ||
+        (pixels === curPixels && br > bestBitrate)
+      ) {
+        bestVideoUrl = candidate;
+        if (w > 0) bestWidth = w;
+        if (h > 0) bestHeight = h;
+        bestBitrate = br;
+        qualityLabel =
+          brEntry.gear_name || (Math.max(w, h) >= 1080 ? "1080p HD" : "HD");
+      }
+    }
+  }
+
+  if (!bestVideoUrl && awemeItem?.video) {
+    bestVideoUrl =
+      pickBestTikTokUrlFromList(awemeItem.video.play_addr?.url_list, isDev) ??
+      pickBestTikTokUrlFromList(awemeItem.video.download_addr?.url_list, isDev);
+  }
+  if (!bestVideoUrl && publicData) {
+    bestVideoUrl =
+      sanitizeHttpMediaUrl(publicData.hdplay, isDev) ??
+      sanitizeHttpMediaUrl(publicData.play, isDev);
+    if (publicData.hdplay) qualityLabel = "1080p HD";
+  }
+
+  if (bestVideoUrl) {
+    const canonicalVideoUrl = `https://www.tiktok.com/@${authorHandle}/video/${awemeId}`;
+    const coverUrl =
+      pickBestTikTokUrlFromList(awemeItem?.video?.origin_cover?.url_list, isDev) ??
+      pickBestTikTokUrlFromList(awemeItem?.video?.cover?.url_list, isDev) ??
+      sanitizeHttpMediaUrl(publicData?.origin_cover, isDev) ??
+      sanitizeHttpMediaUrl(publicData?.cover, isDev);
+
+    const rawDur = awemeItem?.video?.duration ?? publicData?.duration ?? null;
+    const durationSeconds =
+      typeof rawDur === "number" && rawDur > 0
+        ? Math.round(rawDur > 600 ? rawDur / 1000 : rawDur)
+        : null;
+
+    const videos: ExtractedSocialVideo[] = [
+      {
+        platform: "tiktok",
+        externalCode: `TT-VID-${awemeId}`,
+        title: desc.slice(0, 110) || `TikTok Video @${authorHandle}`,
+        authorHandle,
+        sourcePostUrl: canonicalVideoUrl,
+        remoteVideoUrl: bestVideoUrl,
+        remoteThumbUrl: coverUrl,
+        mimeType: "video/mp4",
+        width: bestWidth,
+        height: bestHeight,
+        durationSeconds,
+        tags,
+        qualityLabel,
+      },
+    ];
+    const images: ExtractedSocialImage[] =
+      opts.alsoSaveVideoCoversAsModels && coverUrl
+        ? [
+            {
+              platform: "tiktok",
+              externalCode: `TT-COVER-${awemeId}`,
+              title: desc.slice(0, 90) || `TikTok Cover @${authorHandle}`,
+              subtitle: `@${authorHandle} · TikTok Origin Cover`,
+              authorHandle,
+              sourcePostUrl: canonicalVideoUrl,
+              remoteFullUrl: coverUrl,
+              remoteThumbUrl: coverUrl,
+              width: bestWidth,
+              height: bestHeight,
+              tags,
+            },
+          ]
+        : [];
+
+    return {
+      resolvedUrl: canonicalVideoUrl,
+      images,
+      videos,
+    };
+  }
+
+  return null;
 }
 
 function extractTikTokFromItemStruct(
@@ -659,12 +1177,148 @@ async function scanTikTokUrl(
     };
   }
 
-  const page = await fetchFollowingSafeRedirects(
-    inputUrl,
-    "tiktok",
-    fetchImpl,
-    isDev
+  const isShortTikTokLink =
+    /(?:^|\/\/)(?:vm|vt)\.tiktok\.com\//i.test(inputUrl) ||
+    /tiktok\.com\/t\//i.test(inputUrl);
+  const normalizedShortInput = inputUrl.replace(
+    /^https:\/\/vm\.tiktok\.com\//i,
+    "https://vt.tiktok.com/"
   );
+
+  let workingUrl = normalizedShortInput;
+  let preFetchedPage: {
+    finalUrl: string;
+    status: number;
+    contentType: string;
+    text: string;
+  } | null = null;
+
+  if (isShortTikTokLink) {
+    try {
+      preFetchedPage = await fetchFollowingSafeRedirects(
+        workingUrl,
+        "tiktok",
+        fetchImpl,
+        isDev,
+        { "User-Agent": TIKTOK_APP_USER_AGENT }
+      );
+      if (preFetchedPage.finalUrl) {
+        workingUrl = preFetchedPage.finalUrl;
+      }
+    } catch {
+      // Fall through with original URL
+    }
+  }
+
+  // Check if user pasted a TikTok Channel / Profile URL (`https://www.tiktok.com/@username`)
+  const profileOnlyMatch =
+    /^https?:\/\/(?:www\.|m\.)?tiktok\.com\/@([A-Za-z0-9._]+)\/?(?:\?.*)?$/i.exec(
+      workingUrl
+    );
+  if (profileOnlyMatch && !/\/(?:video|photo)\//i.test(workingUrl)) {
+    const channelHandle = profileOnlyMatch[1];
+    try {
+      const profPage = await fetchFollowingSafeRedirects(
+        `https://www.tiktok.com/@${encodeURIComponent(channelHandle)}`,
+        "tiktok",
+        fetchImpl,
+        isDev,
+        {
+          "User-Agent": TIKTOK_BOT_USER_AGENT,
+          "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+        }
+      );
+      const discoveredPostUrls = new Set<string>();
+      const anchorRe =
+        /https:\/\/www\.tiktok\.com\/@[^/"'?\s]+\/(?:video|photo)\/\d+/gi;
+      let am: RegExpExecArray | null;
+      while ((am = anchorRe.exec(profPage.text)) !== null) {
+        discoveredPostUrls.add(am[0]);
+        if (discoveredPostUrls.size >= 15) break;
+      }
+
+      if (discoveredPostUrls.size > 0) {
+        const subImages: ExtractedSocialImage[] = [];
+        const subVideos: ExtractedSocialVideo[] = [];
+        const postList = [...discoveredPostUrls];
+        for (const postUrl of postList) {
+          const sub = await scanTikTokUrl(postUrl, fetchImpl, opts);
+          subImages.push(...sub.images);
+          subVideos.push(...sub.videos);
+        }
+        if (subImages.length > 0 || subVideos.length > 0) {
+          return {
+            inputUrl,
+            resolvedUrl: `https://www.tiktok.com/@${channelHandle}`,
+            platform: "tiktok",
+            status: "succeeded",
+            images: subImages,
+            videos: subVideos,
+          };
+        }
+      }
+    } catch {
+      // Ignore channel SSR block and surface actionable guidance below
+    }
+    return {
+      inputUrl,
+      resolvedUrl: `https://www.tiktok.com/@${channelHandle}`,
+      platform: "tiktok",
+      status: "failed",
+      images: [],
+      videos: [],
+      errorMessage:
+        "TikTok chặn quét danh sách cả kênh trực tiếp từ IP máy chủ. Hãy dán các link bài đăng (@user/photo/... hoặc @user/video/...) hoặc bấm 'Script quét cả kênh TikTok' để lấy JSON toàn bộ kênh rồi dán vào ô quét.",
+    };
+  }
+
+  // Primary Engine (Live TikTok Posts & Photo Carousels):
+  // Extract 15..22-digit TikTok aweme_id and query BOTH official TikTok `aweme/v1/feed/`
+  // AND TikWM HD JSON API in parallel so ALL photo carousel slides (up to 35 slides at
+  // 2160x2880 unwatermarked JPEG) and unwatermarked HD videos are always retrieved!
+  const awemeIdMatch =
+    /\/(?:video|photo|v)\/(\d{15,22})/i.exec(workingUrl) ??
+    /\b(7\d{15,21})\b/.exec(workingUrl);
+  const usesCustomMockFetch = Boolean(opts.fetchImpl && opts.fetchImpl !== fetch);
+
+  if (awemeIdMatch?.[1]) {
+    const awemeId = awemeIdMatch[1];
+    const handleInUrl =
+      /tiktok\.com\/@([^/?#]+)/i.exec(workingUrl)?.[1] ?? "tiktok";
+    const hintedKind = /\/photo\//i.test(workingUrl) ? "photo" : "video";
+    const canonicalForApi = `https://www.tiktok.com/@${handleInUrl}/${hintedKind}/${awemeId}`;
+
+    const [awemeItem, publicApiData] = await Promise.all([
+      fetchTikTokAwemeV1Item(
+        awemeId,
+        fetchImpl,
+        usesCustomMockFetch ? 1 : 3
+      ).catch(() => null),
+      fetchTikTokPublicJsonApi(canonicalForApi, fetchImpl).catch(() => null),
+    ]);
+
+    const resolvedFromApis = extractTikTokMediaFromAwemeAndPublicApi(
+      awemeId,
+      canonicalForApi,
+      awemeItem,
+      publicApiData,
+      opts
+    );
+    if (resolvedFromApis) {
+      return {
+        inputUrl,
+        resolvedUrl: resolvedFromApis.resolvedUrl,
+        platform: "tiktok",
+        status: "succeeded",
+        images: resolvedFromApis.images,
+        videos: resolvedFromApis.videos,
+      };
+    }
+  }
+
+  const page =
+    preFetchedPage ??
+    (await fetchFollowingSafeRedirects(workingUrl, "tiktok", fetchImpl, isDev));
 
   const probedDirectKind = inferDirectMediaKind(page.finalUrl, page.contentType);
   if (probedDirectKind === "image" || probedDirectKind === "video") {
@@ -728,7 +1382,76 @@ async function scanTikTokUrl(
     }
   }
 
-  // 3. OpenGraph + public TikTok oEmbed fallback (never bypasses anti-bot!)
+  // 2b. Parse <script id="VideoObject"> JSON-LD (used by TikTok SSR for unwatermarked contentUrl)
+  const videoLd = extractScriptJsonById(page.text, "VideoObject") as {
+    name?: string;
+    description?: string;
+    contentUrl?: string;
+    thumbnailUrl?: string | string[];
+    duration?: string;
+  } | null;
+  if (videoLd?.contentUrl && !/\/photo\/\d+/i.test(page.finalUrl)) {
+    const ldVideoUrl = sanitizeHttpMediaUrl(videoLd.contentUrl, isDev);
+    if (ldVideoUrl) {
+      const ldThumbRaw = Array.isArray(videoLd.thumbnailUrl)
+        ? videoLd.thumbnailUrl[0]
+        : videoLd.thumbnailUrl;
+      const ldThumb = sanitizeHttpMediaUrl(ldThumbRaw, isDev);
+      const idFromUrl =
+        /\/(?:video|photo)\/(\d+)/.exec(page.finalUrl)?.[1] ??
+        shortStableHash(page.finalUrl);
+      const authorFromUrl =
+        /tiktok\.com\/@([^/?#]+)/i.exec(page.finalUrl)?.[1] ?? "tiktok_creator";
+      return {
+        inputUrl,
+        resolvedUrl: page.finalUrl,
+        platform: "tiktok",
+        status: "succeeded",
+        images:
+          opts.alsoSaveVideoCoversAsModels && ldThumb
+            ? [
+                {
+                  platform: "tiktok",
+                  externalCode: `TT-COVER-${idFromUrl}`,
+                  title:
+                    (videoLd.name || `TikTok Cover @${authorFromUrl}`).slice(0, 90),
+                  subtitle: `@${authorFromUrl} · TikTok Cover`,
+                  authorHandle: authorFromUrl,
+                  sourcePostUrl: page.finalUrl,
+                  remoteFullUrl: ldThumb,
+                  remoteThumbUrl: ldThumb,
+                  width: null,
+                  height: null,
+                  tags: extractHashtags(videoLd.description ?? ""),
+                },
+              ]
+            : [],
+        videos: [
+          {
+            platform: "tiktok",
+            externalCode: `TT-VID-${idFromUrl}`,
+            title:
+              (videoLd.description || videoLd.name || `TikTok Video @${authorFromUrl}`).slice(
+                0,
+                110
+              ),
+            authorHandle: authorFromUrl,
+            sourcePostUrl: page.finalUrl,
+            remoteVideoUrl: ldVideoUrl,
+            remoteThumbUrl: ldThumb,
+            mimeType: "video/mp4",
+            width: null,
+            height: null,
+            durationSeconds: null,
+            tags: extractHashtags(videoLd.description ?? ""),
+            qualityLabel: "HD",
+          },
+        ],
+      };
+    }
+  }
+
+  // 3. OpenGraph fallback (note: NEVER use single-cover oEmbed as a fake replacement for multi-slide /photo/ carousels!)
   const meta = extractMetaTags(page.text);
   const ogVideo = sanitizeHttpMediaUrl(
     meta["og:video:secure_url"] ?? meta["og:video"] ?? meta["og:video:url"],
@@ -819,54 +1542,57 @@ async function scanTikTokUrl(
     };
   }
 
-  // Public TikTok oEmbed endpoint (returns high-res thumbnail_url + author_name + title for public posts)
-  try {
-    const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(page.finalUrl)}`;
-    const oembedRes = await fetchFollowingSafeRedirects(
-      oembedUrl,
-      "tiktok",
-      fetchImpl,
-      isDev,
-      { Accept: "application/json" }
-    );
-    if (oembedRes.status === 200 && oembedRes.text.trim().startsWith("{")) {
-      const oembed = JSON.parse(oembedRes.text) as {
-        title?: string;
-        author_name?: string;
-        author_unique_id?: string;
-        thumbnail_url?: string;
-        thumbnail_width?: number;
-        thumbnail_height?: number;
-      };
-      const thumb = sanitizeHttpMediaUrl(oembed.thumbnail_url, isDev);
-      if (thumb && (isPhotoPost || opts.alsoSaveVideoCoversAsModels)) {
-        const handle = oembed.author_unique_id || oembed.author_name || authorHandle;
-        return {
-          inputUrl,
-          resolvedUrl: page.finalUrl,
-          platform: "tiktok",
-          status: "succeeded",
-          images: [
-            {
-              platform: "tiktok",
-              externalCode: `TT-${postId}`,
-              title: (oembed.title || `TikTok @${handle}`).slice(0, 90),
-              subtitle: `@${handle} · TikTok oEmbed HD`,
-              authorHandle: handle,
-              sourcePostUrl: page.finalUrl,
-              remoteFullUrl: thumb,
-              remoteThumbUrl: thumb,
-              width: oembed.thumbnail_width ?? null,
-              height: oembed.thumbnail_height ?? null,
-              tags: extractHashtags(oembed.title ?? ""),
-            },
-          ],
-          videos: [],
+  // Only use oEmbed cover fallback when the user explicitly opted into video cover extraction (NEVER for /photo/ carousels!)
+  if (!isPhotoPost && opts.alsoSaveVideoCoversAsModels) {
+    try {
+      const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(page.finalUrl)}`;
+      const oembedRes = await fetchFollowingSafeRedirects(
+        oembedUrl,
+        "tiktok",
+        fetchImpl,
+        isDev,
+        { Accept: "application/json" }
+      );
+      if (oembedRes.status === 200 && oembedRes.text.trim().startsWith("{")) {
+        const oembed = JSON.parse(oembedRes.text) as {
+          title?: string;
+          author_name?: string;
+          author_unique_id?: string;
+          thumbnail_url?: string;
+          thumbnail_width?: number;
+          thumbnail_height?: number;
         };
+        const thumb = sanitizeHttpMediaUrl(oembed.thumbnail_url, isDev);
+        if (thumb) {
+          const handle =
+            oembed.author_unique_id || oembed.author_name || authorHandle;
+          return {
+            inputUrl,
+            resolvedUrl: page.finalUrl,
+            platform: "tiktok",
+            status: "succeeded",
+            images: [
+              {
+                platform: "tiktok",
+                externalCode: `TT-COVER-${postId}`,
+                title: (oembed.title || `TikTok @${handle}`).slice(0, 90),
+                subtitle: `@${handle} · TikTok oEmbed HD`,
+                authorHandle: handle,
+                sourcePostUrl: page.finalUrl,
+                remoteFullUrl: thumb,
+                remoteThumbUrl: thumb,
+                width: oembed.thumbnail_width ?? null,
+                height: oembed.thumbnail_height ?? null,
+                tags: extractHashtags(oembed.title ?? ""),
+              },
+            ],
+            videos: [],
+          };
+        }
       }
+    } catch {
+      // ignore oembed failure
     }
-  } catch {
-    // ignore oembed failure
   }
 
   const gateMsg = isChallengeOrCaptchaGate(page.status, page.text, page.finalUrl);

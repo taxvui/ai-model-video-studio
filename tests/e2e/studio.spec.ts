@@ -414,7 +414,22 @@ test.describe("AI Model & Video Studio — Critical Production E2E Flows", () =>
               inputUrl: "https://www.instagram.com/p/IGMODEL1/",
               platform: "instagram",
               status: "succeeded",
-              images: [{ externalCode: "IG-1", title: "IG Model" }],
+              images: [
+                {
+                  externalCode: "IG-1",
+                  title: "IG Model 1",
+                  remoteFullUrl: "https://scontent.cdninstagram.com/ig_slide_1.jpg",
+                  width: 1440,
+                  height: 1800,
+                },
+                {
+                  externalCode: "IG-2",
+                  title: "IG Model 2",
+                  remoteFullUrl: "https://scontent.cdninstagram.com/ig_slide_2.jpg",
+                  width: 1440,
+                  height: 1800,
+                },
+              ],
               videos: [],
             },
             {

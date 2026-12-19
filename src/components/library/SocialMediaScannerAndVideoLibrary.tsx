@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   CheckCircle2,
+  Copy,
+  Download,
   ExternalLink,
   Film,
   Link2,
@@ -14,6 +16,7 @@ import {
   ScanSearch,
   Search,
   Sparkles,
+  Terminal,
   Trash2,
   Video,
 } from "lucide-react";
@@ -45,9 +48,75 @@ interface ScanUrlReportDTO {
   resolvedUrl?: string;
   platform: SocialPlatform | null;
   status: "succeeded" | "failed";
-  images: Array<{ externalCode: string; title: string }>;
-  videos: Array<{ externalCode: string; title: string }>;
+  images: Array<{
+    externalCode: string;
+    title: string;
+    remoteFullUrl: string;
+    width?: number | null;
+    height?: number | null;
+  }>;
+  videos: Array<{
+    externalCode: string;
+    title: string;
+    remoteVideoUrl?: string;
+  }>;
   errorMessage?: string;
+}
+
+function buildTikTokChannelConsoleScript(): string {
+  return `(async () => {
+  const map = new Map();
+  const origFetch = window.fetch;
+  const parseItems = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const v of list) {
+      if (!v?.id) continue;
+      const u = v.author?.uniqueId || 'tiktok';
+      const isPhoto = Boolean(v.imagePost?.images?.length);
+      map.set(String(v.id), {
+        id: String(v.id),
+        url: 'https://www.tiktok.com/@' + u + (isPhoto ? '/photo/' : '/video/') + v.id,
+        mediaType: isPhoto ? 'image' : 'video',
+        imageCount: isPhoto ? v.imagePost.images.length : null,
+        title: v.desc || ''
+      });
+    }
+  };
+  window.fetch = async (...args) => {
+    const res = await origFetch(...args);
+    try {
+      const reqUrl = String(args[0]?.url || args[0] || '');
+      if (reqUrl.includes('/api/post/item_list')) {
+        res.clone().json().then((j) => parseItems(j?.itemList)).catch(() => {});
+      }
+    } catch {}
+    return res;
+  };
+  const scanDom = () => {
+    document.querySelectorAll('a[href*="/video/"], a[href*="/photo/"]').forEach((a) => {
+      const m = a.href.match(/tiktok\\.com\\/@([^/]+)\\/(video|photo)\\/(\\d+)/i);
+      if (m && !map.has(m[3])) {
+        map.set(m[3], {
+          id: m[3],
+          url: 'https://www.tiktok.com/@' + m[1] + '/' + m[2].toLowerCase() + '/' + m[3],
+          mediaType: m[2].toLowerCase() === 'photo' ? 'image' : 'video'
+        });
+      }
+    });
+  };
+  scanDom();
+  let stale = 0, last = 0;
+  while (stale < 5) {
+    window.scrollTo(0, document.body.scrollHeight);
+    await new Promise((r) => setTimeout(r, 1400));
+    scanDom();
+    if (map.size === last) stale++; else { stale = 0; last = map.size; }
+  }
+  window.fetch = origFetch;
+  const out = JSON.stringify(Array.from(map.values()), null, 2);
+  try { await navigator.clipboard.writeText(out); } catch {}
+  console.log('[Studio] Đã copy ' + map.size + ' bài đăng (ảnh + video) vào Clipboard! Dán vào ô Quét Hàng Loạt.');
+})();`;
 }
 
 export function platformBadgeStyle(platform: string): {
@@ -351,10 +420,40 @@ export function SocialMediaScannerAndVideoLibrary({
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
               {locale === "vi"
-                ? "Dán nhiều link bài viết/reel/carousel hoặc link CDN gốc (tối đa 30 link/lượt). Ảnh tự động lưu vào Thư viện người mẫu theo từng nguồn; Video lưu vào Thư viện Video Mẫu bên dưới để tạo chuyển động nhân vật (Motion Control)."
-                : "Paste up to 30 post/reel/carousel or direct CDN links at once. Images save into Model Library by source; Videos save into Motion Reference Video Library below."}
+                ? "Dán nhiều link bài viết/bộ ảnh/reel (tối đa 60 link/lượt) hoặc dán JSON cả kênh TikTok. Với bài đăng Ảnh/Slideshow TikTok, hệ thống tự động bóc tách TOÀN BỘ tất cả slide ảnh gốc độ phân giải cao nhất (2K/4K JPEG không watermark) vào Thư viện người mẫu."
+                : "Paste up to 60 post/photo-carousel/reel URLs or TikTok channel JSON. For TikTok Photo posts, extracts ALL original highest-res slides (2K/4K unwatermarked JPEG) into Model Library."}
             </p>
           </div>
+
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(
+                  buildTikTokChannelConsoleScript()
+                );
+                pushToast({
+                  kind: "success",
+                  title:
+                    locale === "vi"
+                      ? "Đã copy Script quét toàn bộ kênh TikTok"
+                      : "Copied Full-Channel TikTok Console Script",
+                  description:
+                    locale === "vi"
+                      ? "Mở trang kênh TikTok (@username) -> F12 Console -> Dán & Enter -> Dán JSON thu được vào ô bên dưới để quét sạch toàn bộ bộ ảnh & video."
+                      : "Run in DevTools Console on any TikTok profile page, then paste the copied JSON below.",
+                });
+              } catch {
+                // ignore clipboard failure
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20"
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            {locale === "vi"
+              ? "Copy Script quét cả kênh TikTok (F12)"
+              : "Copy Full-Channel TikTok Script"}
+          </button>
         </div>
 
         <form onSubmit={handleBatchScan} className="space-y-3">
@@ -437,62 +536,150 @@ export function SocialMediaScannerAndVideoLibrary({
           </div>
         </form>
 
-        {lastScanSummary && (
-          <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
-              <span>
-                {locale === "vi" ? "Kết quả lượt quét:" : "Batch Scan Report:"}{" "}
-                <span className="text-emerald-300">
-                  {lastScanSummary.succeededUrls}/{lastScanSummary.totalUrls} URL OK
-                </span>{" "}
-                · +{lastScanSummary.extractedImages}{" "}
-                {locale === "vi" ? "ảnh người mẫu HD" : "HD model images"} · +
-                {lastScanSummary.extractedVideos}{" "}
-                {locale === "vi" ? "video mẫu HD" : "HD videos"}
-              </span>
-            </div>
+        {lastScanSummary && (() => {
+          const allExtractedImageUrls = scanReports.flatMap((r) =>
+            (r.images ?? []).map((img) => img.remoteFullUrl).filter(Boolean)
+          );
+          return (
+            <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                <span>
+                  {locale === "vi" ? "Kết quả lượt quét:" : "Batch Scan Report:"}{" "}
+                  <span className="text-emerald-300">
+                    {lastScanSummary.succeededUrls}/{lastScanSummary.totalUrls} URL OK
+                  </span>{" "}
+                  · +{lastScanSummary.extractedImages}{" "}
+                  {locale === "vi" ? "link ảnh gốc HD" : "HD image links"} · +
+                  {lastScanSummary.extractedVideos}{" "}
+                  {locale === "vi" ? "link video gốc HD" : "HD video links"}
+                </span>
 
-            <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
-              {scanReports.map((rep, idx) => (
-                <div
-                  key={`${rep.inputUrl}-${idx}`}
-                  className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      {rep.status === "succeeded" ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                      ) : (
-                        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                      )}
-                      {rep.platform && (
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${platformBadgeStyle(rep.platform).className}`}
-                        >
-                          {rep.platform}
+                {allExtractedImageUrls.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(
+                            allExtractedImageUrls.join("\n")
+                          );
+                          pushToast({
+                            kind: "success",
+                            title:
+                              locale === "vi"
+                                ? `Đã copy toàn bộ ${allExtractedImageUrls.length} link ảnh gốc HD`
+                                : `Copied all ${allExtractedImageUrls.length} HD image URLs`,
+                          });
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {locale === "vi"
+                        ? `Copy toàn bộ ${allExtractedImageUrls.length} link ảnh HD`
+                        : `Copy All ${allExtractedImageUrls.length} HD Image Links`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob(
+                          [allExtractedImageUrls.join("\n")],
+                          { type: "text/plain;charset=utf-8" }
+                        );
+                        const dlUrl = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = dlUrl;
+                        a.download = `links_anh_goc_${allExtractedImageUrls.length}_files.txt`;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(dlUrl);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25"
+                    >
+                      <Download className="h-3 w-3" />
+                      links_anh_goc.txt
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                {scanReports.map((rep, idx) => (
+                  <div
+                    key={`${rep.inputUrl}-${idx}`}
+                    className="space-y-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-2 text-[11px]"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          {rep.status === "succeeded" ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          ) : (
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                          )}
+                          {rep.platform && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${platformBadgeStyle(rep.platform).className}`}
+                            >
+                              {rep.platform}
+                            </span>
+                          )}
+                          <span className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
+                            {rep.resolvedUrl || rep.inputUrl}
+                          </span>
+                        </div>
+                        {rep.errorMessage && (
+                          <p className="mt-0.5 pl-5 text-[10px] text-amber-300">
+                            {rep.errorMessage}
+                          </p>
+                        )}
+                      </div>
+                      {rep.status === "succeeded" && (
+                        <span className="shrink-0 font-semibold text-emerald-300">
+                          {rep.images.length > 0
+                            ? `${rep.images.length} ảnh gốc HD `
+                            : ""}
+                          {rep.videos.length > 0
+                            ? `${rep.videos.length} video HD`
+                            : ""}
                         </span>
                       )}
-                      <span className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
-                        {rep.inputUrl}
-                      </span>
                     </div>
-                    {rep.errorMessage && (
-                      <p className="mt-0.5 pl-5 text-[10px] text-amber-300">
-                        {rep.errorMessage}
-                      </p>
+
+                    {rep.images.length > 0 && (
+                      <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5 pl-5">
+                        {rep.images.map((img, slideIdx) => (
+                          <div
+                            key={img.externalCode}
+                            className="flex items-center justify-between gap-2 text-[10px]"
+                          >
+                            <span className="shrink-0 font-mono text-indigo-300">
+                              #{String(slideIdx + 1).padStart(2, "0")}
+                              {img.width && img.height
+                                ? ` (${img.width}×${img.height})`
+                                : ""}
+                            </span>
+                            <a
+                              href={img.remoteFullUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="min-w-0 flex-1 truncate font-mono text-[var(--text-secondary)] hover:text-emerald-300 hover:underline"
+                            >
+                              {img.remoteFullUrl}
+                            </a>
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
-                  {rep.status === "succeeded" && (
-                    <span className="shrink-0 font-semibold text-emerald-300">
-                      {rep.images.length > 0 ? `${rep.images.length} ảnh HD ` : ""}
-                      {rep.videos.length > 0 ? `${rep.videos.length} video HD` : ""}
-                    </span>
-                  )}
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* 2. Social Reference Video Library Organized Clearly by Source */}

@@ -29,6 +29,7 @@ export const TIKTOK_HOST_SUFFIXES = [
   "muscdn.com",
   "musical.ly",
   "ttwstatic.com",
+  "tikwm.com",
 ] as const;
 
 export const INSTAGRAM_HOST_SUFFIXES = [

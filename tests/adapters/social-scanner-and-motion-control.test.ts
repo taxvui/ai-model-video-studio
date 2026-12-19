@@ -32,6 +32,98 @@ describe("Batch Social Media Scanner (TikTok, Facebook, Instagram) — Zero Stor
     `);
     expect(urls).toHaveLength(3);
     expect(urls[2]).toContain("oh=abc&oe=123");
+
+    // Also supports JSON array dumps from TikTok Console Full-Channel Extractor & bare 19-digit IDs
+    const fromChannelJson = parseSocialBatchInput(
+      JSON.stringify([
+        { id: "7523247020144889095", mediaType: "image", username: "loli3.loli2" },
+        { id: "7640818332056309012", url: "https://www.tiktok.com/@loli3.loli2/photo/7640818332056309012" },
+      ])
+    );
+    expect(fromChannelJson).toEqual([
+      "https://www.tiktok.com/@loli3.loli2/photo/7523247020144889095",
+      "https://www.tiktok.com/@loli3.loli2/photo/7640818332056309012",
+    ]);
+  });
+
+  it("extracts ALL slides of a 19-digit TikTok photo carousel at full 2160x2880 unwatermarked JPEG even when www.tiktok.com returns HTTP 403 or /video/ URL", async () => {
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+
+      // Simulate www.tiktok.com returning 403 on datacenter IP
+      if (url.startsWith("https://www.tiktok.com/")) {
+        return new Response("Forbidden", { status: 403 });
+      }
+
+      // Official TikTok aweme/v1/feed/ returning 4-slide photo carousel (`image_post_info.images`)
+      if (url.includes("api16-normal-useast5.tiktokv.us/aweme/v1/feed/")) {
+        const slides = [1, 2, 3, 4].map((n) => ({
+          display_image: {
+            width: 1200,
+            height: 1600,
+            url_list: [
+              `https://p16-common-sign.tiktokcdn-us.com/slide_${n}~tplv-photomode-2k-shrink-v1:1200:0:q70.webp`,
+              `https://p16-common-sign.tiktokcdn-us.com/slide_${n}~tplv-photomode-2k-shrink-v1:1200:0:q70.jpeg`,
+            ],
+          },
+          owner_watermark_image: {
+            width: 2160,
+            height: 2880,
+            url_list: [
+              `https://p16-common-sign.tiktokcdn-us.com/slide_${n}~tplv-photomode-ow-skinny:wm.jpeg`,
+            ],
+          },
+          thumbnail: {
+            width: 2160,
+            height: 2880,
+            url_list: [
+              `https://p16-common-sign.tiktokcdn-us.com/slide_${n}~tplv-photomode-image-v1:q70.webp`,
+              `https://p16-common-sign.tiktokcdn-us.com/slide_${n}~tplv-photomode-image-v1:q70.jpeg`,
+            ],
+          },
+        }));
+        return new Response(
+          JSON.stringify({
+            status_code: 0,
+            aweme_list: [
+              {
+                aweme_id: "7523247020144889095",
+                desc: "Full 4-slide fashion set #lookbook",
+                author: { unique_id: "loli3.loli2" },
+                image_post_info: { images: slides },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      return new Response("Not mocked", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    // Note: User pasted /video/7523247020144889095 even though post is a 4-slide photo carousel!
+    const res = await scanSocialBatchUrls(
+      ["https://www.tiktok.com/@loli3.loli2/video/7523247020144889095"],
+      { fetchImpl: mockFetch }
+    );
+
+    expect(res.summary.succeededUrls).toBe(1);
+    expect(res.images).toHaveLength(4);
+    expect(res.videos).toHaveLength(0);
+    expect(res.images.map((i) => i.externalCode)).toEqual([
+      "TT-7523247020144889095-P01",
+      "TT-7523247020144889095-P02",
+      "TT-7523247020144889095-P03",
+      "TT-7523247020144889095-P04",
+    ]);
+    for (let idx = 0; idx < 4; idx += 1) {
+      // Must pick 2160x2880 unwatermarked JPEG (NOT webp and NOT ow-skinny watermark!)
+      expect(res.images[idx].remoteFullUrl).toBe(
+        `https://p16-common-sign.tiktokcdn-us.com/slide_${idx + 1}~tplv-photomode-image-v1:q70.jpeg`
+      );
+      expect(res.images[idx].width).toBe(2160);
+      expect(res.images[idx].height).toBe(2880);
+    }
   });
 
   it("enforces strict SSRF allowlist on social media URLs", () => {
