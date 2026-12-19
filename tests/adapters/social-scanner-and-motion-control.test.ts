@@ -33,16 +33,26 @@ describe("Batch Social Media Scanner (TikTok, Facebook, Instagram) — Zero Stor
     expect(urls).toHaveLength(3);
     expect(urls[2]).toContain("oh=abc&oe=123");
 
+    // Also supports @username shorthand and domain-without-scheme channel URLs
+    const channelShorthands = parseSocialBatchInput(`
+      @fashion_studio
+      tiktok.com/@studio_dance?lang=vi-VN
+    `);
+    expect(channelShorthands).toEqual([
+      "https://www.tiktok.com/@fashion_studio",
+      "https://tiktok.com/@studio_dance?lang=vi-VN",
+    ]);
+
     // Also supports JSON array dumps from TikTok Console Full-Channel Extractor & bare 19-digit IDs
     const fromChannelJson = parseSocialBatchInput(
       JSON.stringify([
-        { id: "7523247020144889095", mediaType: "image", username: "loli3.loli2" },
-        { id: "7640818332056309012", url: "https://www.tiktok.com/@loli3.loli2/photo/7640818332056309012" },
+        { id: "7523247020144889095", mediaType: "image", username: "fashion_studio" },
+        { id: "7640818332056309012", url: "https://www.tiktok.com/@fashion_studio/photo/7640818332056309012" },
       ])
     );
     expect(fromChannelJson).toEqual([
-      "https://www.tiktok.com/@loli3.loli2/photo/7523247020144889095",
-      "https://www.tiktok.com/@loli3.loli2/photo/7640818332056309012",
+      "https://www.tiktok.com/@fashion_studio/photo/7523247020144889095",
+      "https://www.tiktok.com/@fashion_studio/photo/7640818332056309012",
     ]);
   });
 
@@ -89,7 +99,7 @@ describe("Batch Social Media Scanner (TikTok, Facebook, Instagram) — Zero Stor
               {
                 aweme_id: "7523247020144889095",
                 desc: "Full 4-slide fashion set #lookbook",
-                author: { unique_id: "loli3.loli2" },
+                author: { unique_id: "fashion_studio" },
                 image_post_info: { images: slides },
               },
             ],
@@ -103,7 +113,7 @@ describe("Batch Social Media Scanner (TikTok, Facebook, Instagram) — Zero Stor
 
     // Note: User pasted /video/7523247020144889095 even though post is a 4-slide photo carousel!
     const res = await scanSocialBatchUrls(
-      ["https://www.tiktok.com/@loli3.loli2/video/7523247020144889095"],
+      ["https://www.tiktok.com/@fashion_studio/video/7523247020144889095"],
       { fetchImpl: mockFetch }
     );
 
@@ -124,6 +134,221 @@ describe("Batch Social Media Scanner (TikTok, Facebook, Instagram) — Zero Stor
       expect(res.images[idx].width).toBe(2160);
       expect(res.images[idx].height).toBe(2880);
     }
+  });
+
+  it("scans an entire TikTok channel directly from @username or https://www.tiktok.com/@username across paginated creator/item_list, pinned embed posts, and mediaFilter", async () => {
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+
+      // 1. Mobile profile HTML (`/@fashion_studio`) returning secUid + videoCount
+      if (url === "https://www.tiktok.com/@fashion_studio") {
+        const hydration = {
+          __DEFAULT_SCOPE__: {
+            "webapp.user-detail": {
+              statusCode: 0,
+              userInfo: {
+                user: {
+                  id: "7188927595554817025",
+                  uniqueId: "fashion_studio",
+                  secUid: "MS4wLjABAAAA_TEST_SEC_UID",
+                  privateAccount: false,
+                },
+                stats: {
+                  videoCount: 48,
+                },
+              },
+            },
+          },
+        };
+        return new Response(
+          `<html><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify(hydration)}</script></body></html>`,
+          { status: 200, headers: { "Content-Type": "text/html" } }
+        );
+      }
+
+      // 2. Public creator embed (`/embed/@fashion_studio`) including a pinned old post
+      if (url === "https://www.tiktok.com/embed/@fashion_studio") {
+        const frontity = {
+          source: {
+            data: {
+              "/embed/@fashion_studio": {
+                userInfo: { uniqueId: "fashion_studio", privateAccount: false },
+                videoList: [{ id: "7500000000000000099" }],
+              },
+            },
+          },
+        };
+        return new Response(
+          `<html><body><script id="__FRONTITY_CONNECT_STATE__" type="application/json">${JSON.stringify(frontity)}</script></body></html>`,
+          { status: 200, headers: { "Content-Type": "text/html" } }
+        );
+      }
+
+      // 3. Paginated `/api/creator/item_list/` (page 1 -> page 2)
+      if (url.includes("www.tiktok.com/api/creator/item_list/")) {
+        const parsed = new URL(url);
+        const cursor = Number(parsed.searchParams.get("cursor") ?? "0");
+        if (cursor > 1790000000000) {
+          // Page 1: 3-slide 4K photo carousel + 1 video post
+          return new Response(
+            JSON.stringify({
+              statusCode: 0,
+              hasMorePrevious: true,
+              itemList: [
+                {
+                  id: "7719699223452667142",
+                  createTime: 1790000100,
+                  desc: "Channel 4K photo set #lookbook",
+                  author: { uniqueId: "fashion_studio" },
+                  imagePost: {
+                    images: [1, 2, 3].map((n) => ({
+                      imageWidth: 2160,
+                      imageHeight: 3840,
+                      imageURL: {
+                        urlList: [
+                          `https://p16-common-sign.tiktokcdn.com/tos-alisg-i-photomode-sg/ch_p1_s${n}~tplv-photomode-image.jpeg`,
+                        ],
+                      },
+                    })),
+                  },
+                },
+                {
+                  id: "7717650399095835905",
+                  createTime: 1790000000,
+                  desc: "Channel dance motion #dance",
+                  author: { uniqueId: "fashion_studio" },
+                  video: {
+                    width: 1080,
+                    height: 1920,
+                    duration: 15,
+                    playAddr: "https://v16-webapp-prime.tiktok.com/cookie_gated.mp4",
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        // Page 2: another 2-slide 4K photo carousel, hasMorePrevious = false
+        return new Response(
+          JSON.stringify({
+            statusCode: 0,
+            hasMorePrevious: false,
+            itemList: [
+              {
+                id: "7693008319820139797",
+                createTime: 1789999000,
+                desc: "Second 4K photo set #fashion",
+                author: { uniqueId: "fashion_studio" },
+                imagePost: {
+                  images: [1, 2].map((n) => ({
+                    imageWidth: 2160,
+                    imageHeight: 3840,
+                    imageURL: {
+                      urlList: [
+                        `https://p16-common-sign.tiktokcdn.com/tos-alisg-i-photomode-sg/ch_p2_s${n}~tplv-photomode-image.jpeg`,
+                      ],
+                    },
+                  })),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      // 4. `aweme/v1/feed/` resolving cookie-free MP4 for video 7717650399095835905 & pinned photo 7500000000000000099
+      if (url.includes("api16-normal-useast5.tiktokv.us/aweme/v1/feed/")) {
+        const parsed = new URL(url);
+        const awemeId = parsed.searchParams.get("aweme_id");
+        if (awemeId === "7717650399095835905") {
+          return new Response(
+            JSON.stringify({
+              status_code: 0,
+              aweme_list: [
+                {
+                  aweme_id: "7717650399095835905",
+                  desc: "Channel dance motion #dance",
+                  author: { unique_id: "fashion_studio" },
+                  video: {
+                    width: 1080,
+                    height: 1920,
+                    duration: 15000,
+                    origin_cover: {
+                      url_list: ["https://p16-common-sign.tiktokcdn.com/dance_cover.jpeg"],
+                    },
+                    play_addr: {
+                      url_list: [
+                        "https://v16m-default.tiktokcdn-us.com/direct_cookie_free_1080p.mp4",
+                      ],
+                    },
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (awemeId === "7500000000000000099") {
+          return new Response(
+            JSON.stringify({
+              status_code: 0,
+              aweme_list: [
+                {
+                  aweme_id: "7500000000000000099",
+                  desc: "Pinned 2-slide look #pinned",
+                  author: { unique_id: "fashion_studio" },
+                  image_post_info: {
+                    images: [1, 2].map((n) => ({
+                      thumbnail: {
+                        width: 2160,
+                        height: 2880,
+                        url_list: [
+                          `https://p16-common-sign.tiktokcdn-us.com/pinned_s${n}~tplv-photomode-image.jpeg`,
+                        ],
+                      },
+                    })),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+      }
+
+      return new Response("Not mocked", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const fullChannel = await scanSocialBatchUrls("@fashion_studio", {
+      fetchImpl: mockFetch,
+      channelMaxPosts: 30,
+    });
+
+    expect(fullChannel.summary.succeededUrls).toBe(1);
+    expect(fullChannel.reports[0].channelHandle).toBe("fashion_studio");
+    expect(fullChannel.reports[0].channelPostsScanned).toBe(4);
+    expect(fullChannel.reports[0].channelTotalPosts).toBe(48);
+    // 2 pinned slides + 3 page-1 slides + 2 page-2 slides = 7 4K photo slides!
+    expect(fullChannel.images).toHaveLength(7);
+    // 1 cookie-free direct MP4 video (NOT cookie_gated.mp4!)
+    expect(fullChannel.videos).toHaveLength(1);
+    expect(fullChannel.videos[0].remoteVideoUrl).toBe(
+      "https://v16m-default.tiktokcdn-us.com/direct_cookie_free_1080p.mp4"
+    );
+
+    // Verify `mediaFilter: "images_only"` skips video extraction completely
+    const imagesOnly = await scanSocialBatchUrls(
+      "https://www.tiktok.com/@fashion_studio?lang=vi-VN",
+      {
+        fetchImpl: mockFetch,
+        mediaFilter: "images_only",
+        channelMaxPosts: 30,
+      }
+    );
+    expect(imagesOnly.images).toHaveLength(7);
+    expect(imagesOnly.videos).toHaveLength(0);
   });
 
   it("enforces strict SSRF allowlist on social media URLs", () => {

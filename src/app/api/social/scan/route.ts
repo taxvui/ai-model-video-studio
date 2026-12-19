@@ -6,15 +6,18 @@ import {
   buildRemoteOnlyAtlasModelRecords,
   buildRemoteOnlySocialVideoRecords,
   MAX_SOCIAL_BATCH_URLS,
+  MAX_TIKTOK_CHANNEL_POSTS,
   parseSocialBatchInput,
   scanSocialBatchUrls,
 } from "@/lib/social/scanner";
 
 const ScanBatchSchema = z.object({
   urlsText: z.string().max(40_000).optional(),
-  urls: z.array(z.string().min(4).max(2048)).max(MAX_SOCIAL_BATCH_URLS).optional(),
+  urls: z.array(z.string().min(3).max(2048)).max(MAX_SOCIAL_BATCH_URLS).optional(),
   platformHint: z.enum(["tiktok", "facebook", "instagram"]).optional(),
   alsoSaveVideoCoversAsModels: z.boolean().default(false),
+  channelMaxPosts: z.number().int().min(5).max(MAX_TIKTOK_CHANNEL_POSTS).optional(),
+  mediaFilter: z.enum(["all", "images_only", "videos_only"]).default("all"),
   saveToLibrary: z.boolean().default(true),
 });
 
@@ -50,6 +53,8 @@ export async function POST(req: Request) {
   const scan = await scanSocialBatchUrls(rawUrls, {
     platformHint: parsed.data.platformHint,
     alsoSaveVideoCoversAsModels: parsed.data.alsoSaveVideoCoversAsModels,
+    channelMaxPosts: parsed.data.channelMaxPosts,
+    mediaFilter: parsed.data.mediaFilter,
     isDevelopment: ctx.env.appEnv === "development",
   });
 

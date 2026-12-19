@@ -48,6 +48,9 @@ interface ScanUrlReportDTO {
   resolvedUrl?: string;
   platform: SocialPlatform | null;
   status: "succeeded" | "failed";
+  channelHandle?: string;
+  channelPostsScanned?: number;
+  channelTotalPosts?: number | null;
   images: Array<{
     externalCode: string;
     title: string;
@@ -159,6 +162,10 @@ export function SocialMediaScannerAndVideoLibrary({
 
   const [urlsText, setUrlsText] = useState("");
   const [platformHint, setPlatformHint] = useState<"" | SocialPlatform>("");
+  const [mediaFilter, setMediaFilter] = useState<
+    "all" | "images_only" | "videos_only"
+  >("all");
+  const [channelMaxPosts, setChannelMaxPosts] = useState<number>(60);
   const [alsoSaveCovers, setAlsoSaveCovers] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanReports, setScanReports] = useState<ScanUrlReportDTO[]>([]);
@@ -251,6 +258,8 @@ export function SocialMediaScannerAndVideoLibrary({
         body: JSON.stringify({
           urlsText,
           ...(platformHint ? { platformHint } : {}),
+          mediaFilter,
+          channelMaxPosts,
           alsoSaveVideoCoversAsModels: alsoSaveCovers,
           saveToLibrary: true,
         }),
@@ -420,8 +429,8 @@ export function SocialMediaScannerAndVideoLibrary({
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
               {locale === "vi"
-                ? "Dán nhiều link bài viết/bộ ảnh/reel (tối đa 60 link/lượt) hoặc dán JSON cả kênh TikTok. Với bài đăng Ảnh/Slideshow TikTok, hệ thống tự động bóc tách TOÀN BỘ tất cả slide ảnh gốc độ phân giải cao nhất (2K/4K JPEG không watermark) vào Thư viện người mẫu."
-                : "Paste up to 60 post/photo-carousel/reel URLs or TikTok channel JSON. For TikTok Photo posts, extracts ALL original highest-res slides (2K/4K unwatermarked JPEG) into Model Library."}
+                ? "Dán trực tiếp link cả kênh TikTok (@username hoặc https://www.tiktok.com/@username) để quét tự động hàng loạt bài đăng trên kênh, hoặc dán nhiều link bài viết/bộ ảnh/reel (TikTok, Facebook, Instagram). Với mọi bài Ảnh/Slideshow TikTok, hệ thống bóc tách TOÀN BỘ tất cả slide ảnh gốc 2K/4K JPEG không watermark vào Thư viện người mẫu."
+                : "Paste a TikTok channel (@username or https://www.tiktok.com/@username) to scan the channel directly, or paste up to 60 post/photo-carousel/reel URLs. Extracts ALL original 2K/4K unwatermarked photo slides into Model Library."}
             </p>
           </div>
 
@@ -463,8 +472,8 @@ export function SocialMediaScannerAndVideoLibrary({
             onChange={(e) => setUrlsText(e.target.value)}
             placeholder={
               locale === "vi"
-                ? "Dán hàng loạt link (mỗi dòng 1 link):\nhttps://www.tiktok.com/@creator/video/...\nhttps://www.tiktok.com/@creator/photo/...\nhttps://www.instagram.com/p/... hoặc /reel/...\nhttps://www.facebook.com/reel/... hoặc link CDN .mp4 / .jpg HD"
-                : "Paste multiple URLs (one per line):\nhttps://www.tiktok.com/@creator/video/...\nhttps://www.instagram.com/p/... or /reel/...\nhttps://www.facebook.com/reel/..."
+                ? "Dán link cả kênh TikTok hoặc danh sách link bài đăng (mỗi dòng 1 mục):\nhttps://www.tiktok.com/@creator  (hoặc @creator — quét trực tiếp cả kênh TikTok)\nhttps://www.tiktok.com/@creator/photo/...  (lấy toàn bộ slide ảnh gốc 2K/4K)\nhttps://www.tiktok.com/@creator/video/...\nhttps://www.instagram.com/p/... hoặc https://www.facebook.com/reel/..."
+                : "Paste a TikTok channel (@creator or https://www.tiktok.com/@creator) or post URLs (one per line):\nhttps://www.tiktok.com/@creator\nhttps://www.tiktok.com/@creator/photo/...\nhttps://www.instagram.com/p/... or https://www.facebook.com/reel/..."
             }
             className="studio-input w-full p-3 font-mono text-xs"
           />
@@ -486,6 +495,56 @@ export function SocialMediaScannerAndVideoLibrary({
                 <option value="tiktok">TikTok</option>
                 <option value="facebook">Facebook</option>
                 <option value="instagram">Instagram</option>
+              </select>
+
+              <select
+                value={mediaFilter}
+                onChange={(e) =>
+                  setMediaFilter(
+                    e.target.value as "all" | "images_only" | "videos_only"
+                  )
+                }
+                className="studio-input px-3 py-2 text-xs"
+              >
+                <option value="all">
+                  {locale === "vi"
+                    ? "Lấy cả Ảnh & Video HD"
+                    : "Scan Both Images & Videos"}
+                </option>
+                <option value="images_only">
+                  {locale === "vi"
+                    ? "Chỉ lấy toàn bộ Ảnh gốc 2K/4K"
+                    : "Images Only (All 2K/4K Slides)"}
+                </option>
+                <option value="videos_only">
+                  {locale === "vi"
+                    ? "Chỉ lấy Video chuyển động HD"
+                    : "Motion Videos Only (HD MP4)"}
+                </option>
+              </select>
+
+              <select
+                value={channelMaxPosts}
+                onChange={(e) => setChannelMaxPosts(Number(e.target.value))}
+                className="studio-input px-3 py-2 text-xs"
+                title={
+                  locale === "vi"
+                    ? "Số bài đăng tối đa quét khi dán link kênh TikTok (@username)"
+                    : "Max posts scanned per TikTok channel"
+                }
+              >
+                <option value={30}>
+                  {locale === "vi" ? "Kênh TikTok: 30 bài/lượt" : "Channel: 30 posts"}
+                </option>
+                <option value={60}>
+                  {locale === "vi" ? "Kênh TikTok: 60 bài/lượt" : "Channel: 60 posts"}
+                </option>
+                <option value={120}>
+                  {locale === "vi" ? "Kênh TikTok: 120 bài/lượt" : "Channel: 120 posts"}
+                </option>
+                <option value={180}>
+                  {locale === "vi" ? "Kênh TikTok: Tối đa 180 bài" : "Channel: Max 180 posts"}
+                </option>
               </select>
 
               <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
@@ -630,6 +689,22 @@ export function SocialMediaScannerAndVideoLibrary({
                           <span className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
                             {rep.resolvedUrl || rep.inputUrl}
                           </span>
+                          {typeof rep.channelPostsScanned === "number" &&
+                            rep.channelPostsScanned > 0 && (
+                              <span className="shrink-0 rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-200">
+                                {locale === "vi"
+                                  ? `Đã quét ${rep.channelPostsScanned}${
+                                      rep.channelTotalPosts
+                                        ? `/${rep.channelTotalPosts}`
+                                        : ""
+                                    } bài trên kênh`
+                                  : `Scanned ${rep.channelPostsScanned}${
+                                      rep.channelTotalPosts
+                                        ? `/${rep.channelTotalPosts}`
+                                        : ""
+                                    } channel posts`}
+                              </span>
+                            )}
                         </div>
                         {rep.errorMessage && (
                           <p className="mt-0.5 pl-5 text-[10px] text-amber-300">
